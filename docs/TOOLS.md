@@ -10,6 +10,7 @@
 | Hammerspoon | 窗口壳（菜单栏/标签页窗口）+ 股票链接跳看盘软件 | 可选 |
 | 东方财富经典版 | 看盘软件；自选分组本地文件 + 云端镜像目标 | 可选 |
 | cloudflared | Cloudflare Tunnel 外网访问 | 可选 |
+| natapp | 第二条外网隧道（与 CF 并存） | 可选 |
 | Chrome | 登录态来源：自动读取 Cookie/令牌 | 可选 |
 | Go + WebView2 | Windows 客户端构建与运行 | 可选 |
 | Android APK 壳 | 手机客户端（WebView 套壳） | 可选 |
@@ -74,3 +75,12 @@ Local Storage 双路）、雪球/淘股吧/韭研公社 Cookie 自动刷新。
 - Windows：`windows-client/`，Go + WebView2，构建说明见该目录 README。
 - Android：WebView 套壳 APK，首次填服务地址；外网地址页提供下载。
 - 客户端只是壳，功能都在服务端，服务端更新客户端不用更新。
+
+## natapp（第二隧道）
+
+- 与 Cloudflare 快速隧道并存，任一可用即可外网访问；服务自动
+  拉起、失败重试，地址变化通知 + 邮件。
+- Token 在设置页「外网与工具模块」卡里填改，只存本机
+  `config.json`，绝不入仓；隧道访问密码在 natapp 侧设置。
+- 外网地址页两条地址并列，各带复制与浏览器打开；健康页有
+  natapp 状态行。

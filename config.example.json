@@ -9,5 +9,8 @@
   "lookback_days": 4,
   "web_password": "",
   "tunnel_enabled": true,
-  "youzi_push_to": ""
+  "youzi_push_to": "",
+  "browser_password": "",
+  "settings_password": "",
+  "natapp_token": ""
 }

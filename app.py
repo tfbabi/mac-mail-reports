@@ -95,12 +95,27 @@ def manifest_path():
     return os.path.join(reports_root(), "manifest.json")
 
 
+_MANIFEST_CACHE = [0, None]
+
+
 def load_manifest():
-    return load_json(manifest_path(), [])
+    # v104aw 性能：清单按 mtime 缓存，避免每请求读盘解析
+    try:
+        mt = os.path.getmtime(manifest_path())
+    except OSError:
+        mt = 0
+    if _MANIFEST_CACHE[1] is not None and _MANIFEST_CACHE[0] == mt:
+        return _MANIFEST_CACHE[1]
+    data = load_json(manifest_path(), [])
+    _MANIFEST_CACHE[0] = mt
+    _MANIFEST_CACHE[1] = data
+    return data
 
 
 def save_manifest(m):
     save_json(manifest_path(), m)
+    _MANIFEST_CACHE[0] = 0
+    _MANIFEST_CACHE[1] = None
 
 
 def _src_stored_stem(rel):
@@ -1763,7 +1778,7 @@ def fetch_once(limit=0, cap=0, manual=False):
 
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
 _DEF_SETTINGS = {"mail_auto": True, "mail_interval_sec": 300,
-                 "kpl_auto": True, "kpl_interval_sec": 300, "news_auto": True, "news_interval_sec": 120, "kpl_enabled": True, "news_enabled": True, "zt_enabled": True, "zt_auto": False, "zt_interval_sec": 300, "top_enabled": True, "top_auto": False, "top_interval_sec": 120, "kpl_fast_on": True, "kpl_fast_sec": 10, "zsxq_enabled": True, "zsxq_token": "", "zsxq_interval_min": 30, "hot_enabled": True, "xq_token": "", "art_enabled": True, "tgb_token": "", "jy_token": "", "art_interval_min": 30}
+                 "kpl_auto": True, "kpl_interval_sec": 300, "news_auto": True, "news_interval_sec": 120, "kpl_enabled": True, "news_enabled": True, "zt_enabled": True, "zt_auto": False, "zt_interval_sec": 300, "top_enabled": True, "top_auto": False, "top_interval_sec": 120, "kpl_fast_on": True, "kpl_fast_sec": 10, "zsxq_enabled": True, "zsxq_token": "", "zsxq_interval_min": 30, "hot_enabled": True, "xq_token": "", "art_enabled": True, "tgb_token": "", "jy_token": "", "art_interval_min": 30, "tunnel_enabled_mod": True, "nodes_enabled": True, "health_enabled": True, "browser_enabled": True}
 
 
 def _load_settings():
@@ -1983,6 +1998,7 @@ body { font-family:'PingFang SC','Microsoft YaHei',sans-serif;
 @media (max-width:760px) { .side { display:none; } }
 .row { display:flex; align-items:center; gap:10px; padding:7px 12px;
        border-radius:9px; border-left:4px solid transparent; cursor:pointer; }
+.row { content-visibility:auto; contain-intrinsic-size:auto 44px; }
 .row.alt { background:#f6f9fc; }
 .row:hover { background:#fff3df; border-left-color:#e67e22; }
 .time { background:#eaf1fb; color:#1f3a5f; font-weight:bold; font-size:12.5px;
@@ -1996,12 +2012,12 @@ body { font-family:'PingFang SC','Microsoft YaHei',sans-serif;
           padding:8px; }
 .xframe { width:100%; height:200px; border:0; display:block;
           background:#fff; border-radius:5px; }
-.acts { margin-left:auto; display:grid; gap:8px; align-items:center; flex:none;
-  grid-template-columns:118px 52px 68px 84px 56px; justify-items:stretch; }
+.acts { margin-left:auto; display:flex; gap:6px; align-items:center; flex:none;
+  flex-wrap:nowrap; }
 .acts .btn { text-align:center; padding-left:0; padding-right:0;
   overflow:hidden; text-overflow:ellipsis; }
-.btn.favbtn { width:84px; }
-.btn.delbtn { width:56px; }
+.btn.favbtn { min-width:64px; }
+.btn.delbtn { min-width:48px; }
 .btn { box-sizing:border-box; font-size:12px; color:#1f3a5f; background:#eef4fb;
        border:1px solid #cfdff2; border-radius:20px; padding:4px 12px;
        text-decoration:none; white-space:nowrap;
@@ -2107,9 +2123,18 @@ def _page(title, head_right, note, inner):
             _tun = _fh.read().strip()
     except OSError:
         pass
+    nodes_link = ('<a class="homelink" href="javascript:void(0)" '
+                  'onclick="goNav(\'/nodes\')">🔗 节点</a>'
+                  if _s.get("nodes_enabled", True) else "")
+    health_link = ('<a class="homelink" href="javascript:void(0)" '
+                   'onclick="goNav(\'/health\')">🩺 健康</a>'
+                   if _s.get("health_enabled", True) else "")
+    browser_link = ('<a class="homelink" href="javascript:void(0)" '
+                    'onclick="goNav(\'/browser\')">🌐 浏览器</a>'
+                    if _s.get("browser_enabled", True) else "")
     tun_link = ('<a class="homelink" href="javascript:void(0)" '
                 'onclick="goNav(\'/tunnel\')">🌍 外网地址</a>'
-                if _tun else "")
+                if _tun and _s.get("tunnel_enabled_mod", True) else "")
     return f"""<!DOCTYPE html>
 <html lang="zh"><head><meta charset="utf-8">
 <title>{title}</title>
@@ -2122,7 +2147,7 @@ def _page(title, head_right, note, inner):
   <div class="note"><a class="homelink" href="javascript:void(0)"
     onclick="goNav('/home')">🏠 导航主页</a><a class="homelink"
     href="javascript:void(0)" onclick="goNav('/')">📈 报告列表</a><a class="homelink"
-    href="javascript:void(0)" onclick="goNav('/favs')">⭐ 收藏夹</a>{kpl_link}{news_link}{zt_link}{top_link}{hot_link}{art_link}{zsxq_links}{tun_link}<a class="homelink" href="javascript:void(0)" onclick="goNav('/nodes')">🔗 节点</a><a class="homelink" href="javascript:void(0)" onclick="goNav('/health')">🩺 健康</a><a class="homelink"
+    href="javascript:void(0)" onclick="goNav('/favs')">⭐ 收藏夹</a>{kpl_link}{news_link}{zt_link}{top_link}{hot_link}{art_link}{zsxq_links}{tun_link}{nodes_link}{health_link}{browser_link}<a class="homelink"
     href="javascript:void(0)"
     onclick="goNav('/settings')">⚙ 设置</a><span class="notehint">{note}</span></div>
   {inner}
@@ -2604,16 +2629,87 @@ def _tunnel_log_block():
         pass
     logtxt = "".join(lines).replace("<", "&lt;") or "暂无日志"
     return ('<div style="padding:16px 22px">'
-            '<button onclick="fetch(\'/restart-tunnel\','
-            '{method:\'POST\'}).then(()=>{this.textContent='
-            "\'已重启，稍等刷新\'})\" "
-            'style="padding:8px 18px;border-radius:16px;border:none;'
-            'background:#b91c1c;color:#fff;cursor:pointer;'
-            'font-size:14px">↻ 重启隧道（换新地址）</button>'
             '<pre style="margin-top:12px;background:#0f1c2e;color:#cfe3ff;'
             'padding:12px;border-radius:8px;font-size:12px;'
             'max-height:320px;overflow:auto;white-space:pre-wrap">'
             + logtxt + '</pre></div>')
+
+
+def render_browser(url):
+    """v104ax（2026-12-16 用户定）：借 Mac 网络的简易浏览器页，
+    外网密码保护（已有 Basic 登录）。"""
+    bar = ('<div style="padding:14px 22px;display:flex;gap:10px">'
+           '<button onclick="history.back()" style="padding:9px 14px;'
+           'border-radius:16px;border:1px solid #c8d2dd;background:#fff;'
+           'cursor:pointer">←</button>'
+           '<button onclick="history.forward()" style="padding:9px 14px;'
+           'border-radius:16px;border:1px solid #c8d2dd;background:#fff;'
+           'cursor:pointer">→</button>'
+           '<button onclick="location.reload()" style="padding:9px 14px;'
+           'border-radius:16px;border:1px solid #c8d2dd;background:#fff;'
+           'cursor:pointer">↻</button>'
+           '<input id="burl" value="' + (url or "") + '" '
+           'onkeydown="if(event.key===\'Enter\')goBrowser()" '
+           'placeholder="输入网址，如 https://muse.ai" '
+           'style="flex:1;padding:9px 14px;border:1px solid #c8d2dd;'
+           'border-radius:16px">'
+           '<button onclick="location.href=\'/browser?url=\'+'
+           'encodeURIComponent(document.getElementById(\'burl\').value)" '
+           'style="padding:9px 18px;border-radius:16px;border:none;'
+           'background:#22344d;color:#fff;cursor:pointer">打开</button>'
+           '<script>function goBrowser(){var v=document.getElementById'
+           '(\'burl\').value.trim();if(!v)return;'
+           'if(!/^[a-z]+:\\/\\//i.test(v)&&!/^[^\\s]+\\.[a-z]{2,}/i'
+           '.test(v))v=\'https://www.google.com/search?q=\'+'
+           'encodeURIComponent(v);location.href=\'/browser?url=\'+'
+           'encodeURIComponent(v);}</script>'
+           '<button onclick="location.href=\'/browser?url=\'+'
+           'encodeURIComponent(\'https://muse.ai\')" '
+           'style="padding:9px 18px;border-radius:16px;border:none;'
+           'background:#1e8449;color:#fff;cursor:pointer">Muse</button></div>')
+    if not url:
+        url = "https://www.google.com"
+    if not re.match(r"https?://", url):
+        url = "https://" + url
+    _host = urllib.parse.urlparse(url).hostname or ""
+    if _host in ("localhost",) or re.match(
+            r"(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)",
+            _host):
+        return _page("🌐 浏览器", "", "", bar +
+                     '<div style="padding:0 22px;color:#b91c1c">'
+                     '不许访问局域网地址。</div>')
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X "
+                          "10_15_7) AppleWebKit/537.36 Chrome/120 "
+                          "Safari/537.36"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            ctype = r.headers.get("Content-Type", "")
+            body = r.read(3 * 1024 * 1024)
+            final = r.geturl()
+        if "text/html" not in ctype:
+            inner = bar + ('<div style="padding:0 22px">非网页内容：'
+                           + ctype + '</div>')
+            return _page("🌐 浏览器", "", "", inner)
+        html = body.decode("utf-8", "replace")
+        def _rw(m):
+            attr, q, u = m.group(1), m.group(2), m.group(3)
+            if u.startswith(("javascript:", "#", "data:", "mailto:")):
+                return m.group(0)
+            absu = urllib.parse.urljoin(final, u)
+            return (attr + "=" + q + "/browser?url="
+                    + urllib.parse.quote(absu, safe="") + q)
+        html = re.sub(r'(href|src|action)=(["\'])([^"\']+)\2', _rw, html)
+        inner = bar + ('<iframe sandbox="allow-scripts allow-forms '
+                       'allow-same-origin" style="width:100%;height:78vh;'
+                       'border:0;background:#fff" srcdoc="'
+                       + html.replace("&", "&amp;").replace('"', "&quot;")
+                       + '"></iframe>')
+        return _page("🌐 浏览器", "", final, inner)
+    except Exception as exc:
+        inner = bar + ('<div style="padding:0 22px;color:#b91c1c">'
+                       '打开失败：' + str(exc)[:200] + '</div>')
+        return _page("🌐 浏览器", "", "", inner)
 
 
 def render_health():
@@ -2636,7 +2732,24 @@ def render_health():
         alive = True
     except Exception:
         pass
-    add("外网隧道", bool(tun and alive), tun or "未起来")
+    add("外网隧道（Cloudflare）", bool(tun and alive), tun or "未起来")
+    _na = ""
+    try:
+        with open(os.path.join(APP_DIR, "natapp-url.txt"),
+                  encoding="utf-8") as fh:
+            _na = fh.read().strip()
+    except OSError:
+        pass
+    if not _na:
+        try:
+            with open(os.path.join(APP_DIR, "natapp.log"),
+                      encoding="utf-8", errors="replace") as fh:
+                _m = re.findall(r"https?://[a-z0-9]+\.natappfree\.cc",
+                                fh.read())
+                _na = _m[-1] if _m else ""
+        except OSError:
+            pass
+    add("外网隧道（natapp）", bool(_na), _na or "未起来")
     add("外网密码", bool((CFG or {}).get("web_password")),
         "已设置" if (CFG or {}).get("web_password") else "免密")
     # 邮件
@@ -2675,9 +2788,19 @@ def render_health():
         '<div style="padding:10px 22px;display:flex;gap:12px;'
         'border-bottom:1px solid #e5eaf1;align-items:center">'
         f'<span>{"🟢" if ok else "🔴"}</span>'
-        f'<b style="width:150px">{name}</b>'
-        f'<span style="color:#41546e;word-break:break-all">{detail}</span>'
-        '</div>' for name, ok, detail in rows)
+        f'<b style="width:190px;white-space:nowrap">{name}</b>'
+        f'<span style="color:#41546e;word-break:break-all;flex:1">{detail}</span>'
+        + (('<button onclick="navigator.clipboard.writeText(\''
+            + detail + '\');this.textContent=\'已复制\'" '
+            'style="padding:6px 14px;border-radius:14px;'
+            'border:1px solid #c8d2dd;background:#fff;'
+            'cursor:pointer">复制</button>'
+            '<a href="' + detail + '" target="_blank" '
+            'style="padding:6px 14px;border-radius:14px;'
+            'border:1px solid #c8d2dd;background:#fff;color:#22344d;'
+            'text-decoration:none">🌐 浏览器打开</a>')
+           if detail.startswith('http') else '')
+        + '</div>' for name, ok, detail in rows)
     return _page("🩺 服务健康", "", "各部件状态，红了就是那块挂了。", inner)
 
 
@@ -2703,7 +2826,36 @@ def render_tunnel():
                  "'已复制'\" "
                  'style="padding:6px 14px;border-radius:14px;'
                  'border:1px solid #c8d2dd;background:#fff;'
-                 'cursor:pointer">复制</button></div>')
+                 'cursor:pointer">复制</button>'
+                 '<a href="' + url + '" target="_blank" '
+                 'style="padding:6px 14px;border-radius:14px;'
+                 'border:1px solid #c8d2dd;background:#fff;color:#22344d;'
+                 'text-decoration:none">🌐 浏览器打开</a></div>')
+    _na = ""
+    try:
+        with open(os.path.join(APP_DIR, "natapp.log"),
+                  encoding="utf-8", errors="replace") as fh:
+            _m = re.findall(r"https?://[a-z0-9]+\.natappfree\.cc",
+                            fh.read())
+            _na = _m[-1] if _m else ""
+    except OSError:
+        pass
+    if _na:
+        inner += ('<div style="padding:10px 22px;display:flex;gap:10px;'
+                  'align-items:center;border-bottom:1px solid #e5eaf1">'
+                  '<span>natapp：</span><code style="flex:1;'
+                  'word-break:break-all;font-size:13px">' + _na
+                  + '</code>'
+                  '<button onclick="navigator.clipboard.writeText(this.'
+                  'previousSibling.textContent);this.textContent='
+                  "'已复制'\" "
+                  'style="padding:6px 14px;border-radius:14px;'
+                  'border:1px solid #c8d2dd;background:#fff;'
+                  'cursor:pointer">复制</button>'
+                  '<a href="' + _na + '" target="_blank" '
+                  'style="padding:6px 14px;border-radius:14px;'
+                  'border:1px solid #c8d2dd;background:#fff;color:#22344d;'
+                  'text-decoration:none">🌐 浏览器打开</a></div>')
     inner += ('<div style="padding:16px 22px;display:flex;gap:10px">'
               '<a href="/download/apk" style="padding:8px 16px;'
               'background:#22344d;color:#fff;border-radius:16px;'
@@ -2714,25 +2866,6 @@ def render_tunnel():
               '<div style="padding:0 22px 16px;color:#5b6b82;'
               'font-size:13px">装好后把上面地址填进去；地址变了'
               '改一下即可。</div>')
-    _pw = (CFG or {}).get("web_password") or ""
-    inner += ('<div style="padding:16px 22px;display:flex;gap:10px;'
-              'align-items:center;flex-wrap:wrap">'
-              '<span>外网登录：</span>'
-              '<label><input type="radio" name="pwmode" value="on"'
-              + (" checked" if _pw else "") + '> 有密码</label>'
-              '<label><input type="radio" name="pwmode" value="off"'
-              + ("" if _pw else " checked") + '> 免密</label>'
-              '<input id="webpw" type="password" placeholder="输入新密码" '
-              'style="padding:8px 12px;border:1px solid #c8d2dd;'
-              'border-radius:14px">'
-              '<button onclick="fetch(\'/set-password\',{method:\'POST\','
-              'body:(document.querySelector(\'input[name=pwmode]:checked\')'
-              '.value==\'off\'?\'\':document.getElementById(\'webpw\')'
-              '.value)}).then(()=>location.reload())" '
-              'style="padding:8px 16px;border-radius:14px;border:none;'
-              'background:#22344d;color:#fff;cursor:pointer">保存密码</button>'
-              '<span style="color:#5b6b82;font-size:13px">局域网免密，'
-              '外网打开要输（用户名任意）</span></div>')
     inner += _tunnel_log_block()
     _acc = []
     try:
@@ -2742,7 +2875,7 @@ def render_tunnel():
     except OSError:
         pass
     inner += ('<div style="padding:16px 22px"><b>外网访问日志</b>'
-              '<pre style="margin-top:10px;background:#f2f5f9;'
+              '<pre style="margin-top:10px;background:#0f172a;color:#cbd5e1;'
               'padding:12px;border-radius:8px;font-size:12px;'
               'max-height:300px;overflow:auto;white-space:pre-wrap">'
               + ("".join(_acc).replace("<", "&lt;") or "暂无外网访问")
@@ -9735,6 +9868,13 @@ def render_settings():
     zsxq_opts = opts([(10, "10 分钟"), (20, "20 分钟"), (30, "30 分钟"),
                       (60, "1 小时"), (120, "2 小时")])
     art_en_chk = " checked" if s.get("art_enabled", True) else ""
+    _web_pw = (CFG or {}).get("web_password") or ""
+    pw_on_chk = " checked" if _web_pw else ""
+    pw_off_chk = "" if _web_pw else " checked"
+    natok_status = "已设置" if (CFG or {}).get("natapp_token") else "未设置"
+    _mod_chk = {k: (" checked" if s.get(k, True) else "")
+                for k in ("tunnel_enabled_mod", "nodes_enabled",
+                          "health_enabled", "browser_enabled")}
     _tgbtok = (s.get("tgb_token") or "").strip()
     tgb_tok_status = (f"已保存（尾号 …{_tgbtok[-4:]}）" if _tgbtok
                       else "还没保存")
@@ -9894,6 +10034,48 @@ function saveXqToken() {{
   copy(localStorage.getItem('zsxq_access_token')) 回车（令牌就复制好了）→ 回来粘到上面点保存。
   令牌只存在这台 Mac 上，抓取全程在本机完成，不经过 Muse 的服务器。
   令牌失效时页面会报 401，重新取一次即可。<br>抓取状态：{zsxq_status}</div>
+</div>
+
+<div style="{card}">
+  <div style="{ttl}">🧩 外网与工具模块</div>
+  <div style="{row}">
+    <label><input type="checkbox"{_mod_chk['tunnel_enabled_mod']}
+      onchange="setOpt('tunnel_enabled_mod=' + (this.checked ? '1' : '0'),
+        this.checked ? '外网地址模块已启用' : '外网地址模块已关闭')"> 🌍 外网地址</label>
+    <label><input type="checkbox"{_mod_chk['nodes_enabled']}
+      onchange="setOpt('nodes_enabled=' + (this.checked ? '1' : '0'),
+        this.checked ? '节点模块已启用' : '节点模块已关闭')"> 🔗 节点</label>
+    <label><input type="checkbox"{_mod_chk['health_enabled']}
+      onchange="setOpt('health_enabled=' + (this.checked ? '1' : '0'),
+        this.checked ? '健康模块已启用' : '健康模块已关闭')"> 🩺 健康</label>
+    <label><input type="checkbox"{_mod_chk['browser_enabled']}
+      onchange="setOpt('browser_enabled=' + (this.checked ? '1' : '0'),
+        this.checked ? '浏览器模块已启用' : '浏览器模块已关闭')"> 🌐 浏览器</label>
+    <span style="color:#7286a0;font-size:12.5px">关掉后导航入口隐藏、页面不可访问</span>
+  </div>
+  <div style="{row}">
+    <span>外网登录：</span>
+    <label><input type="radio" name="pwmode" value="on"{pw_on_chk}> 有密码</label>
+    <label><input type="radio" name="pwmode" value="off"{pw_off_chk}> 免密</label>
+    <input id="webpw" type="password" placeholder="输入新密码"
+      style="padding:8px 12px;border:1px solid #c8d2dd;border-radius:14px">
+    <button onclick="fetch('/set-password',{{method:'POST',
+      body:(document.querySelector('input[name=pwmode]:checked').value==='off'?'':document.getElementById('webpw').value)}}).then(()=>location.reload())"
+      style="padding:8px 16px;border-radius:14px;border:none;background:#22344d;color:#fff;cursor:pointer">保存密码</button>
+    <span style="color:#7286a0;font-size:12.5px">局域网免密，外网打开要输（用户名任意）</span>
+  </div>
+  <div style="{row}">
+    <span>natapp Token：</span>
+    <input id="natok" type="password" placeholder="粘贴 authtoken"
+      style="padding:8px 12px;border:1px solid #c8d2dd;border-radius:14px;width:260px">
+    <button onclick="fetch('/set-natapp-token',{{method:'POST',body:document.getElementById('natok').value}}).then(()=>location.reload())"
+      style="padding:8px 16px;border-radius:14px;border:none;background:#22344d;color:#fff;cursor:pointer">保存 Token</button>
+    <span style="color:#7286a0;font-size:12.5px">当前：{natok_status}；本地端口 8765</span>
+  </div>
+  <div style="{row}">
+    <button onclick="fetch('/restart-tunnel',{{method:'POST'}}).then(()=>{{this.textContent='已重启，稍等刷新'}})"
+      style="padding:8px 18px;border-radius:16px;border:none;background:#b91c1c;color:#fff;cursor:pointer;font-size:14px">↻ 重启隧道（换新地址）</button>
+  </div>
 </div>
 <div style="{card}">
   <div style="{ttl}">📰 热门文章</div>
@@ -10657,7 +10839,9 @@ class Handler(BaseHTTPRequestHandler):
         web_password 后，非局域网来源须 Basic 登录（用户名任意）；
         本机/局域网直连不拦。"""
         # v104au（2026-12-16 用户定）：外网访问日志
-        _cf_ip = self.headers.get("CF-Connecting-IP")
+        _cf_ip = self.headers.get("CF-Connecting-IP") or (
+            "natapp" if "natapp" in (self.headers.get("Host") or "")
+            else None)
         if _cf_ip:
             try:
                 with open(os.path.join(APP_DIR, "access.log"), "a",
@@ -10671,7 +10855,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         # 经 Cloudflare Tunnel 进来的请求源 IP 是本机，
         # 靠 CF 头识别，一律要密码
-        if self.headers.get("CF-Connecting-IP"):
+        if _cf_ip:
             ip = "cf"
         else:
             ip = self.client_address[0]
@@ -10698,6 +10882,38 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth_ok():
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/settings-unlock":
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(n).decode("utf-8", "replace")
+            pw = (parse_qs(body).get("pw") or [""])[0]
+            _spw = (CFG or {}).get("settings_password") or ""
+            if _spw and pw == _spw:
+                import hashlib as _hl
+                _tok = _hl.sha256(("settings:" + _spw).encode()).hexdigest()
+                self.send_response(302)
+                self.send_header("Location", "/settings")
+                self.send_header("Set-Cookie",
+                                 "settings_ok=" + _tok + "; Path=/; "
+                                 "Max-Age=864000; HttpOnly")
+                self.end_headers()
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/settings")
+                self.end_headers()
+            return
+        if parsed.path == "/set-natapp-token":
+            n = int(self.headers.get("Content-Length") or 0)
+            tok = self.rfile.read(min(n, 4096)).decode(
+                "utf-8", "replace").strip()
+            CFG["natapp_token"] = tok
+            try:
+                cfg = load_json(CONFIG_PATH, {}) or {}
+                cfg["natapp_token"] = tok
+                with open(CONFIG_PATH, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+            self.send_response(204); self.end_headers(); return
         if parsed.path == "/set-password":
             n = int(self.headers.get("Content-Length") or 0)
             pw = self.rfile.read(min(n, 4096)).decode("utf-8", "replace").strip()
@@ -10965,7 +11181,48 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if parsed.path == "/browser":
+            if not _load_settings().get("browser_enabled", True):
+                data = _page("模块已关闭", "", "", "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers(); self.wfile.write(data); return
+            # v104az：浏览器页单独密码（config browser_password）
+            _bpw = (CFG or {}).get("browser_password") or ""
+            if _bpw and (self.headers.get("CF-Connecting-IP") or
+                         "natapp" in (self.headers.get("Host") or "")):
+                _ok = False
+                _hdr = self.headers.get("Authorization") or ""
+                if _hdr.startswith("Basic "):
+                    try:
+                        _dec = base64.b64decode(_hdr[6:]).decode(
+                            "utf-8", "replace")
+                        _ok = _dec.split(":", 1)[-1] in (
+                            _bpw, (CFG or {}).get("web_password") or "")
+                    except Exception:
+                        pass
+                if not _ok:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate",
+                                     'Basic realm="browser"')
+                    self.end_headers()
+                    return
+            q = parse_qs(parsed.query)
+            data = render_browser((q.get("url") or [""])[0]).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if parsed.path == "/health":
+            if not _load_settings().get("health_enabled", True):
+                data = _page("模块已关闭", "", "", "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers(); self.wfile.write(data); return
             data = render_health().encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -10974,6 +11231,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if parsed.path == "/tunnel":
+            if not _load_settings().get("tunnel_enabled_mod", True):
+                data = _page("模块已关闭", "", "", "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers(); self.wfile.write(data); return
             data = render_tunnel().encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -10982,6 +11245,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if parsed.path == "/nodes":
+            if not _load_settings().get("nodes_enabled", True):
+                data = _page("模块已关闭", "", "", "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers(); self.wfile.write(data); return
             data = render_nodes().encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -11382,6 +11651,10 @@ class Handler(BaseHTTPRequestHandler):
                 s["hot_enabled"] = q["hot_enabled"][0] in ("1", "true", "on")
             if "art_enabled" in q:
                 s["art_enabled"] = q["art_enabled"][0] in ("1", "true", "on")
+            for _mk in ("tunnel_enabled_mod", "nodes_enabled",
+                        "health_enabled", "browser_enabled"):
+                if _mk in q:
+                    s[_mk] = q[_mk][0] in ("1", "true", "on")
             if "zsxq_min" in q:
                 try:
                     s["zsxq_interval_min"] = max(
@@ -11421,6 +11694,32 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if parsed.path == "/settings":
+            # v104bi：设置页密码——本地免密，外网第二道（表单+Cookie，
+            # 避免与外网登录 Basic 冲突）
+            _spw = (CFG or {}).get("settings_password") or ""
+            if _spw and (self.headers.get("CF-Connecting-IP") or
+                         "natapp" in (self.headers.get("Host") or "")):
+                import hashlib as _hl
+                _tok = _hl.sha256(("settings:" + _spw).encode()).hexdigest()
+                if ("settings_ok=" + _tok) not in (
+                        self.headers.get("Cookie") or ""):
+                    _form = ("<div style='max-width:360px;margin:80px auto;"
+                             "font-family:sans-serif'><h3>⚙ 设置</h3>"
+                             "<form method='POST' action='/settings-unlock'>"
+                             "<input type='password' name='pw' "
+                             "placeholder='设置密码' autofocus "
+                             "style='width:100%;padding:10px 14px;"
+                             "border:1px solid #c8d2dd;border-radius:14px'>"
+                             "<button style='margin-top:12px;width:100%;"
+                             "padding:10px;border:none;border-radius:14px;"
+                             "background:#22344d;color:#fff;cursor:pointer'>"
+                             "进入设置</button></form></div>")
+                    data = _form.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type",
+                                     "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers(); self.wfile.write(data); return
             data = render_settings().encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -12212,12 +12511,61 @@ def _tunnel_notify(url):
         msg["From"] = CFG.get("email", "")
         msg["To"] = CFG.get("email", "")
         msg["Subject"] = "报告服务外网地址更新"
-        msg.set_content(f"新的外网地址：{url}\n手机/Windows 客户端改成这个。")
+        _extra = ("\nnatapp 访问：用户名 root / 密码 root"
+                  if "natapp" in url else "")
+        msg.set_content(f"新的外网地址：{url}{_extra}\n"
+                        "手机/Windows 客户端改成这个。")
         with smtplib.SMTP_SSL("smtp.163.com", 465, timeout=30) as srv:
             srv.login(CFG.get("email", ""), CFG.get("auth_code", ""))
             srv.send_message(msg)
     except Exception as exc:
         log(f"隧道地址邮件通知失败：{exc}")
+
+
+def _natapp_loop():
+    """v104bm（2026-12-16 用户定）：natapp 第二隧道，与 CF 并存。
+    config natapp_token 有值且 natapp 客户端存在时拉起。"""
+    import subprocess as _sp
+    while True:
+        try:
+            token = (CFG or {}).get("natapp_token") or ""
+            exe = os.path.join(APP_DIR, "natapp")
+            if token and os.path.exists(exe):
+                logf = open(os.path.join(APP_DIR, "natapp.log"), "ab")
+                proc = _sp.Popen([exe, "-authtoken=" + token, "-log=stdout"],
+                                 stdout=logf, stderr=logf)
+                for _ in range(20):
+                    time.sleep(3)
+                    try:
+                        with open(os.path.join(APP_DIR, "natapp.log"),
+                                  encoding="utf-8",
+                                  errors="replace") as fh:
+                            _m = re.findall(
+                                r"https?://[a-z0-9]+\.natappfree\.cc",
+                                fh.read())
+                        if _m:
+                            _u = _m[-1]
+                            _old = ""
+                            try:
+                                with open(os.path.join(
+                                        APP_DIR, "natapp-url.txt"),
+                                        encoding="utf-8") as fh:
+                                    _old = fh.read().strip()
+                            except OSError:
+                                pass
+                            if _u != _old:
+                                with open(os.path.join(
+                                        APP_DIR, "natapp-url.txt"),
+                                        "w", encoding="utf-8") as fh:
+                                    fh.write(_u)
+                                _tunnel_notify(_u)
+                            break
+                    except OSError:
+                        pass
+                proc.wait()
+            time.sleep(30)
+        except Exception:
+            time.sleep(30)
 
 
 def _tunnel_loop():
@@ -12300,6 +12648,7 @@ def main():
     t3.start()
     threading.Thread(target=_muse_guard_loop, daemon=True).start()
     threading.Thread(target=_tunnel_loop, daemon=True).start()
+    threading.Thread(target=_natapp_loop, daemon=True).start()
     youzi_push_kick()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # v98: 同时监听局域网
     log(f"服务已启动 http://127.0.0.1:{PORT}（每 {CFG.get('interval_sec', 300)} 秒拉一次）")
