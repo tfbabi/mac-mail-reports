@@ -6,5 +6,8 @@
   "imap_host": "imap.163.com",
   "imap_port": 993,
   "interval_sec": 300,
-  "lookback_days": 4
+  "lookback_days": 4,
+  "web_password": "",
+  "tunnel_enabled": true,
+  "youzi_push_to": ""
 }

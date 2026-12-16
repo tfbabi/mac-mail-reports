@@ -15,3 +15,11 @@ __pycache__/
 
 # Muse GitHub 同步记录
 *.muse-github-snapshot-sync.json
+tunnel-url.txt
+tunnel.pid
+tunnel.log
+access.log
+nodes-latest.json
+muse-strong-state.json
+*.exe
+*.apk
