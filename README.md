@@ -79,9 +79,10 @@ HTML 报告邮件，按日期存到本地，并提供一个只在本机访问的
 - 开盘啦 / 快讯带模块总开关：关掉后入口全部隐藏、页面停用
 - 设置保存在本地 `settings.json`，改动约 10 秒内生效
 
-## 截图
+## 界面预览
 
-> 截图均为演示数据渲染。
+> 桌面截图为演示数据渲染；手机截图为真实使用界面（2026-12-18，
+> 隧道地址等敏感信息已打码）。
 
 | 导航主页 | 报告列表 |
 | --- | --- |
@@ -94,6 +95,42 @@ HTML 报告邮件，按日期存到本地，并提供一个只在本机访问的
 | 设置 |
 | --- |
 | ![settings](docs/screenshots/settings.png) |
+
+### 手机端实拍
+
+导航主页：报告按时间倒序、快捷入口一排直达。
+![导航主页](docs/screenshots/mobile-home.jpg)
+
+报告列表：左侧分类侧边栏（竞价/盘中滚动/买点·黄线/八份/逻辑线等），
+点行打开完整版。
+![报告列表](docs/screenshots/mobile-report-list.jpg)
+
+竞价简版：09:25 竞价定格后的四线正式名单，一句话结论在前。
+![竞价简版](docs/screenshots/mobile-auction-brief.jpg)
+
+竞价超预期 + 深水低开：深水段与超预期主体分段展示。
+![竞价超预期](docs/screenshots/mobile-auction-surprise.jpg)
+
+盘中滚动：每趟正式名单表格，涨幅红绿着色、理由折叠。
+![盘中滚动](docs/screenshots/mobile-rolling.jpg)
+
+买点·黄线：买点型与黄线回收选股按 20 分钟窗口合并推送。
+![买点黄线](docs/screenshots/mobile-buy-point-list.jpg)
+
+四线八份午间：午间预期验证 + 下午方向排序在名单之前。
+![四线八份](docs/screenshots/mobile-eight-pack.jpg)
+
+逻辑线盘中：逻辑判定逐条给成立/待验证结论，正式名单可为 0 只。
+![逻辑线盘中](docs/screenshots/mobile-logic-intraday.jpg)
+
+逻辑线晚间汇总：全天正式票逐只验证与处置、明日候选。
+![逻辑线晚间汇总](docs/screenshots/mobile-logic-evening.jpg)
+
+全天提及收盘回测：各线胜率与提及后变化总表。
+![提及回测](docs/screenshots/mobile-backtest.jpg)
+
+服务健康页：隧道、邮件、东财自选池、磁盘、组网等部件红绿灯。
+![健康页](docs/screenshots/mobile-health.jpg)
 
 ## 系统要求
 

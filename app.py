@@ -13,12 +13,26 @@
 v100：抓文章时，作者为「早间三分钟」（柚子哥）的文章自动归入收藏
 分类「柚子」（grab_article 给 entry 预置 fav="柚子"），其余不变。
 v101：柚子分类文章自动邮件推送——抓取保存并归入「柚子」后，把落盘
-HTML 全文作附件、用本机 163 凭据（SMTP）推到 you@example.com；
+HTML 全文作附件、用本机 163 凭据（SMTP）推到 配置的推送邮箱；
 服务启动时与每次新抓取后补扫未推送/失败的（存量全量回填、按发表
 时间升序），状态存 reports 根目录 youzi_push_state.json；列表行与
 文章页显示推送状态小字。config 开关 youzi_push_enabled（默认开）。
 v104：走强名单自动写入 muse 分组本地文件（买点/黄线邮件末尾段，隔日首写先清空）。
+v105：星球帖子邮件桥推送（逻辑线用）——新抓星球帖纯文本入队，整批打包
+jsonl 附件经本机 163 SMTP 推到 配置的推送邮箱（复用柚子桥发送方式）；
+上线首轮把今天已抓帖子补推一次，存量不补；交易时段星球拉取改每 10 分钟。
+config 开关 zsxq_push_enabled（默认开）；图片不同步，附件只记文件名和大小。
+v106：开盘啦页容器宽度 1280→1600px，与报告页一致（用户 2026-12-17 定）。
+v107：健康页加「星球投喂」行（逻辑线邮件桥累计/上次推送/待推送，用户 2026-12-17 点名）。
+v124：健康页加七行（用户 2026-12-19 点名）——m1/m2 刷新状态（上次刷新/
+缺数据只数/MA5 缓存覆盖）、磁盘剩余空间、东财云同步上次成功、服务运行
+时长、玉豆 Clash 导入上次结果、东财/Hammerspoon 进程、Tailscale 组网
+状态；健康行支持黄灯。
+v108：外网地址变更邮件改全量信息——双隧道地址＋内网地址＋内外网密码设置（外网登录/设置页/浏览器页/natapp 访问）一封写全（用户 2026-12-17 点名）。
 v103：修 v102 /grab 路由 qs 未定义致抓取失败。
+v121：半自动更新（用户 2026-12-18 定）——识别主题「报告服务更新 vNNN」
+邮件，附件 zip 经正文 SHA256 校验后页面顶部提示，点立即更新备份旧版、
+替换重启，60 秒未恢复自动回滚；设置开关 update_enabled 默认开。
 v102：手机可用——抓文章加粘贴链接面板（留空仍用 Mac 剪贴板）；
 非本机访问点报告直接在本页打开，不再走 /popout 在 Mac 上弹窗。
 """
@@ -45,6 +59,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlparse, parse_qs, quote, urljoin, urlencode
 import urllib.request
+import zipfile
 
 LOCAL_TZ = timezone(timedelta(hours=8))  # 报告日期/时间一律按北京时间
 
@@ -55,8 +70,40 @@ PENDING_OPEN_PATH = os.path.join(APP_DIR, "pending-open.json")
 PENDING_OPEN_TTL = 1800  # 通知待开项未被壳消费时，30 分钟自动作废
 LOG_PATH = os.path.expanduser("~/Library/Logs/muse-mailreports.log")
 PORT = 8765
+VERSION = 124  # v121 起维护，半自动更新版本比较用
+_BOOT_TS = time.time()  # v124：健康页运行时长用（模块加载时记）
 
 CFG = {}
+
+# ---------------- v122：燕郊天气（主页日期行） ----------------
+_WX_CACHE = {"ts": 0, "txt": ""}
+_WX_CODE = {0:"晴",1:"晴间多云",2:"多云",3:"阴",45:"雾",48:"雾凇",51:"毛毛雨",53:"毛毛雨",55:"毛毛雨",56:"冻毛毛雨",57:"冻毛毛雨",61:"小雨",63:"中雨",65:"大雨",66:"冻雨",67:"冻雨",71:"小雪",73:"中雪",75:"大雪",77:"雪粒",80:"阵雨",81:"阵雨",82:"暴雨",85:"阵雪",86:"阵雪",95:"雷阵雨",96:"雷阵雨伴冰雹",99:"雷阵雨伴冰雹"}
+_WX_DIR = ["北风","东北风","东北风","东风","东南风","东南风","南风","西南风","西南风","西风","西北风","西北风"]
+def _yanjiao_weather():
+    """燕郊当前天气（Open-Meteo，缓存30分钟，失败回旧值/空）。"""
+    now_ts = time.time()
+    if _WX_CACHE["txt"] and now_ts - _WX_CACHE["ts"] < 600:
+        return _WX_CACHE["txt"]
+    try:
+        url = ("https://api.open-meteo.com/v1/forecast?latitude=39.94"
+               "&longitude=116.81&current=temperature_2m,weather_code,"
+               "wind_speed_10m,wind_direction_10m&timezone=Asia%2FShanghai")
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            cur = json.loads(r.read().decode("utf-8"))["current"]
+        temp = round(cur["temperature_2m"])
+        desc = _WX_CODE.get(cur["weather_code"], "")
+        kmh = cur["wind_speed_10m"]
+        lvl = 0
+        for i, lim in enumerate([1,6,12,20,29,39,50,62,75,89,103,118]):
+            if kmh >= lim: lvl = i
+        wdir = _WX_DIR[int((cur["wind_direction_10m"] % 360) / 30) % 12]
+        txt = f"燕郊 {desc} {temp}°C {wdir}{lvl}级"
+        _WX_CACHE.update(ts=now_ts, txt=txt)
+        return txt
+    except Exception:
+        return _WX_CACHE["txt"]
+
 LOCK = threading.Lock()
 
 
@@ -85,6 +132,220 @@ def save_json(path, data):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+
+
+# ---------------- v121：半自动更新（邮件通道） ----------------
+_UPDATE_RE = re.compile(r"^报告服务更新 v(\d+)\s*$")
+_UPDATE_LOCK = threading.Lock()
+
+
+def _update_dir():
+    d = os.path.join(APP_DIR, "updates")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _update_state_path():
+    return os.path.join(_update_dir(), "state.json")
+
+
+def _update_state():
+    return load_json(_update_state_path(), {}) or {}
+
+
+def _save_update_state(st):
+    save_json(_update_state_path(), st)
+
+
+def _handle_update_mail(msg, subject):
+    """识别更新邮件：主题格式+正文 SHA256+附件 zip 三对才标记可用。
+    返回 True 表示已处理（不进报告列表）。"""
+    m = _UPDATE_RE.match(subject.strip())
+    if not m:
+        return False
+    ver = int(m.group(1))
+    if not _load_settings().get("update_enabled", True):
+        log(f"半自动更新已关闭，忽略更新邮件 v{ver}")
+        return True
+    if ver <= VERSION:
+        log(f"更新邮件 v{ver} 不高于当前 v{VERSION}，忽略")
+        return True
+    text = ""
+    zip_payload = None
+    for part in msg.walk():
+        fname = (part.get_filename() or "").strip()
+        if fname.lower() == f"update-v{ver}.zip":
+            zip_payload = part.get_payload(decode=True) or b""
+        elif part.get_content_type() == "text/plain" \
+                and "attachment" not in str(
+                    part.get("Content-Disposition") or ""):
+            text += _decode_text(part.get_payload(decode=True) or b"") + "\n"
+    sha_m = re.search(r"\b[0-9a-fA-F]{64}\b", text)
+    if not zip_payload or not sha_m:
+        log(f"更新邮件 v{ver} 缺附件或校验码，拒绝")
+        _save_update_state({"status": "rejected", "version": ver,
+                            "error": "缺附件或校验码"})
+        return True
+    want = sha_m.group(0).lower()
+    got = hashlib.sha256(zip_payload).hexdigest()
+    if got != want:
+        log(f"更新邮件 v{ver} SHA256 校验失败，拒绝")
+        _save_update_state({"status": "rejected", "version": ver,
+                            "error": "SHA256 校验失败"})
+        return True
+    notes = "\n".join(
+        ln.strip() for ln in text.splitlines()
+        if ln.strip() and want not in ln.lower()
+        and "sha256" not in ln.lower())[:500]
+    zpath = os.path.join(_update_dir(), f"update-v{ver}.zip")
+    with open(zpath, "wb") as fh:
+        fh.write(zip_payload)
+    _save_update_state({"status": "available", "version": ver,
+                        "notes": notes, "zip": zpath, "sha256": want,
+                        "dismissed_until": 0})
+    log(f"新版本 v{ver} 已就绪待更新：{notes[:80]}")
+    try:
+        notify("Muse 报告服务 · 有新版本",
+               f"v{ver} 已就绪，打开报告页面点立即更新")
+    except Exception:
+        pass
+    return True
+
+
+def _update_banner_html():
+    if not _load_settings().get("update_enabled", True):
+        return ""
+    st = _update_state()
+    ver = int(st.get("version") or 0)
+    if st.get("status") != "available" or ver <= VERSION:
+        return ""
+    if float(st.get("dismissed_until") or 0) > time.time():
+        return ""
+    notes = _esc(st.get("notes") or "")
+    return (
+        '<div id="updbar" style="margin:12px 22px 0;padding:12px 16px;'
+        'background:#fff7e6;border:1px solid #f0c36d;border-radius:14px;'
+        'display:flex;gap:12px;align-items:center;flex-wrap:wrap">'
+        f'<b>🔄 有新版本 v{ver}</b>'
+        f'<span style="color:#41546e;flex:1;min-width:200px">{notes}</span>'
+        '<button id="updbtn" onclick="applyUpdate()" style="padding:8px 18px;'
+        'border:none;border-radius:14px;background:#b45309;color:#fff;'
+        'font-weight:bold;cursor:pointer">立即更新</button>'
+        '<button onclick="dismissUpdate()" style="padding:8px 14px;'
+        'border:1px solid #c8d2dd;border-radius:14px;background:#fff;'
+        'cursor:pointer">稍后</button>'
+        '<span id="updmsg" style="color:#b45309"></span></div>'
+        '<script>'
+        'function dismissUpdate(){fetch("/update/dismiss",{method:"POST"})'
+        '.then(function(){document.getElementById("updbar").style.display'
+        '="none";});}'
+        'function applyUpdate(){'
+        'var btn=document.getElementById("updbtn");btn.disabled=true;'
+        'btn.textContent="更新中…";'
+        'var msg=document.getElementById("updmsg");'
+        'fetch("/update/apply",{method:"POST"}).then(function(r){'
+        'return r.json();}).then(function(d){'
+        'if(!d.ok){msg.textContent="更新失败："+(d.error||"未知");'
+        'btn.disabled=false;btn.textContent="立即更新";return;}'
+        'msg.textContent="已替换，服务重启中…";'
+        f'var target={ver},t0=Date.now();'
+        '(function poll(){'
+        'fetch("/update/status").then(function(r){return r.json();})'
+        '.then(function(s){'
+        'if(s.version===target){msg.textContent="✅ 更新成功 v"+target;'
+        'setTimeout(function(){location.reload();},800);return;}'
+        'if(Date.now()-t0>60000){msg.textContent='
+        '"⚠️ 60 秒未恢复，已自动回滚旧版";return;}'
+        'setTimeout(poll,2000);})'
+        '.catch(function(){'
+        'if(Date.now()-t0>60000){msg.textContent='
+        '"⚠️ 60 秒未恢复，已自动回滚旧版";return;}'
+        'setTimeout(poll,2000);});})();'
+        '}).catch(function(e){msg.textContent="更新请求失败："+e;'
+        'btn.disabled=false;btn.textContent="立即更新";});}'
+        '</script>')
+
+
+def _apply_update():
+    """备份→校验解包→原子替换→重启；看门狗 45 秒未见新版自动回滚。"""
+    if not _UPDATE_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "更新进行中"}
+    try:
+        st = _update_state()
+        ver = int(st.get("version") or 0)
+        if st.get("status") != "available" or ver <= VERSION:
+            return {"ok": False, "error": "没有可用更新"}
+        zpath = st.get("zip") or ""
+        with open(zpath, "rb") as fh:
+            blob = fh.read()
+        if hashlib.sha256(blob).hexdigest() != st.get("sha256"):
+            return {"ok": False, "error": "更新包校验失败"}
+        import io
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            member = next((n for n in zf.namelist()
+                           if os.path.basename(n) == f"app-v{ver}.py"),
+                          None)
+            if not member:
+                return {"ok": False, "error": f"包内缺 app-v{ver}.py"}
+            src = zf.read(member)
+        compile(src.decode("utf-8"), f"app-v{ver}.py", "exec")
+        vm = re.search(rb"^VERSION\s*=\s*(\d+)", src, re.M)
+        if not vm or int(vm.group(1)) != ver:
+            return {"ok": False, "error": "包内版本号与邮件不一致"}
+        app_py = os.path.join(APP_DIR, "app.py")
+        backup = os.path.join(
+            APP_DIR,
+            f"app.py.bak-{datetime.now(LOCAL_TZ):%Y%m%d}-pre-v{ver}")
+        if os.path.exists(backup):
+            backup += f"-{datetime.now(LOCAL_TZ):%H%M%S}"
+        shutil.copy2(app_py, backup)
+        tmp = app_py + ".tmp-update"
+        with open(tmp, "wb") as fh:
+            fh.write(src)
+        os.replace(tmp, app_py)
+        st.update({"status": "restarting", "backup": backup})
+        _save_update_state(st)
+        # 看门狗：独立进程，45 秒后新版没起来就回滚并重启
+        watch = os.path.join(_update_dir(), "rollback-watch.sh")
+        with open(watch, "w", encoding="utf-8") as fh:
+            fh.write(
+                "#!/bin/bash\n"
+                "sleep 45\n"
+                f'if curl -s -m 5 http://127.0.0.1:{PORT}/update/status '
+                f"| grep -q '\"version\": {ver}'; then exit 0; fi\n"
+                f'cp "{backup}" "{app_py}"\n'
+                'PLIST="$HOME/Library/LaunchAgents/'
+                'com.muse.mailreports.plist"\n'
+                'launchctl kickstart -k "gui/$(id -u)/'
+                'com.muse.mailreports" 2>/dev/null || '
+                '{ launchctl unload "$PLIST"; launchctl load "$PLIST"; }\n')
+        os.chmod(watch, 0o755)
+        subprocess.Popen(["/bin/bash", watch],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+
+        def _restart():
+            time.sleep(0.8)
+            r = subprocess.run(
+                ["launchctl", "kickstart", "-k",
+                 f"gui/{os.getuid()}/com.muse.mailreports"],
+                capture_output=True, timeout=20)
+            if r.returncode != 0:
+                plist = os.path.expanduser(
+                    "~/Library/LaunchAgents/com.muse.mailreports.plist")
+                subprocess.run(["launchctl", "unload", plist],
+                               capture_output=True, timeout=20)
+                subprocess.run(["launchctl", "load", plist],
+                               capture_output=True, timeout=20)
+        threading.Thread(target=_restart, daemon=True).start()
+        log(f"半自动更新 v{ver}：已替换 app.py（备份 {backup}），重启中")
+        return {"ok": True, "version": ver}
+    except Exception as exc:
+        log(f"半自动更新失败：{exc}")
+        return {"ok": False, "error": str(exc)[:200]}
+    finally:
+        _UPDATE_LOCK.release()
 
 
 def reports_root():
@@ -456,6 +717,9 @@ def process_message(msg, done):
     if mid and mid in done:
         return None
     subject = str(msg["Subject"] or "（无主题）")
+    if _UPDATE_RE.match(subject.strip()):
+        _handle_update_mail(msg, subject)
+        return None
     raw_dt = msg["Date"].datetime if msg["Date"] else None
     dt = raw_dt.astimezone(LOCAL_TZ) if raw_dt else datetime.now(LOCAL_TZ)
     date_s, time_s = f"{dt:%Y-%m-%d}", f"{dt:%H:%M}"
@@ -1778,7 +2042,7 @@ def fetch_once(limit=0, cap=0, manual=False):
 
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
 _DEF_SETTINGS = {"mail_auto": True, "mail_interval_sec": 300,
-                 "kpl_auto": True, "kpl_interval_sec": 300, "news_auto": True, "news_interval_sec": 120, "kpl_enabled": True, "news_enabled": True, "zt_enabled": True, "zt_auto": False, "zt_interval_sec": 300, "top_enabled": True, "top_auto": False, "top_interval_sec": 120, "kpl_fast_on": True, "kpl_fast_sec": 10, "zsxq_enabled": True, "zsxq_token": "", "zsxq_interval_min": 30, "hot_enabled": True, "xq_token": "", "art_enabled": True, "tgb_token": "", "jy_token": "", "art_interval_min": 30, "tunnel_enabled_mod": True, "nodes_enabled": True, "health_enabled": True, "browser_enabled": True}
+                 "kpl_auto": True, "kpl_interval_sec": 300, "news_auto": True, "news_interval_sec": 120, "kpl_enabled": True, "news_enabled": True, "zt_enabled": True, "zt_auto": False, "zt_interval_sec": 300, "top_enabled": True, "top_auto": False, "top_interval_sec": 120, "kpl_fast_on": True, "kpl_fast_sec": 10, "zsxq_enabled": True, "zsxq_token": "", "zsxq_interval_min": 30, "hot_enabled": True, "xq_token": "", "art_enabled": True, "tgb_token": "", "jy_token": "", "art_interval_min": 30, "tunnel_enabled_mod": True, "nodes_enabled": True, "health_enabled": True, "browser_enabled": True, "m1_enabled": True, "update_enabled": True}
 
 
 def _load_settings():
@@ -1880,6 +2144,7 @@ _CATS = [
     ("回测记账", ("回测", "记账", "堆量池")),
     ("消息汇总", ("消息汇总", "全球与盘前")),
     ("柚子文章", ("三分钟",)),
+    ("逻辑线", ("逻辑线",)),
 ]
 
 
@@ -1888,6 +2153,8 @@ def _cat_of(subject, fav=None):
     柚子文章另认 fav=柚子（早盘篇主题未必带「三分钟」）。"""
     if fav == "柚子":
         return "柚子文章"
+    if "逻辑线" in subject and "汇总" in subject:
+        return "消息汇总"
     for cat, keys in _CATS:
         if any(k in subject for k in keys):
             return cat
@@ -1901,7 +2168,7 @@ def _sidebar_html(entries):
         counts[c] = counts.get(c, 0) + 1
     items = [f'<div class="sideitem active" data-cat="全部" '
              f'onclick="filterCat(this)">📂 全部'
-             f'<span class="sidecnt">{len(entries)}</span></div>']
+             f'<span class="sidecnt">{len(entries) - counts.get("买点·黄线", 0)}</span></div>']
     for cat, _keys in _CATS + [("其他", ())]:
         if counts.get(cat):
             items.append(
@@ -2141,7 +2408,7 @@ def _page(title, head_right, note, inner):
 <style>{_PAGE_CSS}</style></head><body>
 <div class="card">
   <div class="head"><div class="ttl">📈 {title}</div>
-  <div class="rwrap"><div class="r">{head_right}</div><a class="webbtn"
+  <div class="rwrap"><div class="r" id="headright">{head_right}</div><a class="webbtn"
     style="display:none" href="javascript:void(0)"
     onclick="fetch('/webhome')">🌐 网页版主页</a></div></div>
   <div class="note"><a class="homelink" href="javascript:void(0)"
@@ -2150,6 +2417,7 @@ def _page(title, head_right, note, inner):
     href="javascript:void(0)" onclick="goNav('/favs')">⭐ 收藏夹</a>{kpl_link}{news_link}{zt_link}{top_link}{hot_link}{art_link}{zsxq_links}{tun_link}{nodes_link}{health_link}{browser_link}<a class="homelink"
     href="javascript:void(0)"
     onclick="goNav('/settings')">⚙ 设置</a><span class="notehint">{note}</span></div>
+  {_update_banner_html()}
   {inner}
 </div>
 <div class="toast" id="toast"></div>
@@ -2376,7 +2644,8 @@ function filterCat(btn) {{
     items[i].classList.toggle('active', items[i] === btn);
   var rows = document.querySelectorAll('.rows .row');
   for (var j = 0; j < rows.length; j++) {{
-    var show = cat === '全部' || rows[j].getAttribute('data-cat') === cat;
+    var rc = rows[j].getAttribute('data-cat');
+    var show = cat === '全部' ? rc !== '买点·黄线' : rc === cat;
     rows[j].style.display = show ? '' : 'none';
     var nx = rows[j].nextElementSibling;
     while (nx && (nx.classList.contains('xpanel') ||
@@ -2401,7 +2670,6 @@ function filterCat(btn) {{
 function applySavedCat() {{
   var cat = '全部';
   try {{ cat = localStorage.getItem('reportCat') || '全部'; }} catch (e) {{}}
-  if (cat === '全部') return;
   var btns = document.querySelectorAll('.sideitem');
   for (var i = 0; i < btns.length; i++)
     if (btns[i].getAttribute('data-cat') === cat) {{ filterCat(btns[i]); return; }}
@@ -2712,11 +2980,189 @@ def render_browser(url):
         return _page("🌐 浏览器", "", "", inner)
 
 
+_HEALTH_EXTRA_CACHE = [0.0, None]  # v124：健康页新增检查 60 秒内存缓存
+
+
+def _health_extra_rows():
+    """v124 健康页新增七行（用户 2026-12-19 点名）：只在打开
+    健康页时算，60 秒内存缓存，单项 subprocess 超时 ≤2 秒，
+    不进任何定时循环、不增加盘中刷新负担；tailscale CLI
+    慢/失败走进程+接口推断兜底。"""
+    now = time.time()
+    if _HEALTH_EXTRA_CACHE[1] is not None \
+            and now - _HEALTH_EXTRA_CACHE[0] < 60:
+        return _HEALTH_EXTRA_CACHE[1]
+    rows = []
+    def add(name, ok, detail, level=None):
+        rows.append((name, ok, detail, level))
+    # m1/m2 刷新状态（v124，用户 2026-12-19 点名）
+    try:
+        st = load_json(_MUSE_STRONG_STATE, {}) or {}
+        codes = st.get("codes") or {}
+        if isinstance(codes, list):
+            codes = {"muse": codes}
+        union = set(codes.get("muse") or []) \
+            | set(codes.get("m2_all") or codes.get("m2") or []) \
+            | set(codes.get("chengjie") or [])
+        missing = sum(1 for n in (st.get("m1_missing") or {}).values()
+                      if isinstance(n, (int, float)) and n > 0)
+        cache = load_json(_M1_MA5_CACHE, {}) or {}
+        cached = len(union & set((cache.get("closes") or {}).keys())) \
+            if cache.get("date") == st.get("date") else 0
+        last = st.get("m1_last_refresh") or ""
+        cov = cached / len(union) if union else 0
+        detail = (f"上次刷新 {last or '暂无记录'}"
+                  f" / 缺数据 {missing} 只"
+                  f" / MA5 缓存 {cached}/{len(union)} 只")
+        if not last:
+            add("m1/m2 刷新", False, detail + "（盘后/未刷新）",
+                level="warn")
+        elif missing >= 10 or (union and cov < 0.7):
+            add("m1/m2 刷新", False, detail)
+        elif missing > 0 or (union and cov < 0.95):
+            add("m1/m2 刷新", False, detail, level="warn")
+        else:
+            add("m1/m2 刷新", True, detail)
+    except Exception as exc:
+        add("m1/m2 刷新", False, str(exc)[:80])
+    # 东财云同步上次成功（v124；自然时间 >36 小时标黄，
+    # 盘后/周末不误报）
+    try:
+        cs = load_json(os.path.join(APP_DIR, "cloud-sync-state.json"),
+                       {}) or {}
+        last = cs.get("last") or ""
+        if not last:
+            add("东财云同步", False, "暂无记录", level="warn")
+        else:
+            age_h = (datetime.now(LOCAL_TZ)
+                     - datetime.strptime(last, "%Y-%m-%d %H:%M:%S")
+                     .replace(tzinfo=LOCAL_TZ)).total_seconds() / 3600
+            add("东财云同步", age_h <= 36,
+                f"上次成功 {last}"
+                + (f"（{cs.get('last_group')}）"
+                   if cs.get("last_group") else ""),
+                level="warn" if age_h > 36 else None)
+    except Exception as exc:
+        add("东财云同步", False, str(exc)[:80])
+    # 磁盘剩余空间（v124；<10G 红、<20G 黄）
+    try:
+        free_gb = shutil.disk_usage("/").free / 1e9
+        add("磁盘剩余", free_gb >= 10, f"{free_gb:.1f} GB",
+            level="warn" if 10 <= free_gb < 20 else None)
+    except Exception as exc:
+        add("磁盘剩余", False, str(exc)[:80])
+    # 服务运行时长（v124）
+    try:
+        up = int(time.time() - _BOOT_TS)
+        boot = datetime.fromtimestamp(_BOOT_TS, LOCAL_TZ) \
+            .strftime("%Y-%m-%d %H:%M:%S")
+        add("服务运行", True,
+            f"启动 {boot}，已运行 {up // 86400} 天"
+            f" {up % 86400 // 3600} 小时 {up % 3600 // 60} 分")
+    except Exception as exc:
+        add("服务运行", False, str(exc)[:80])
+    # 玉豆 Clash 导入上次结果（v124；读导入脚本日志）
+    try:
+        _logp = os.path.expanduser(
+            "~/Library/Logs/subs-clash-import.log")
+        _hit = ""
+        with open(_logp, encoding="utf-8", errors="replace") as fh:
+            for _line in fh:
+                if "已导入 玉豆-" in _line:
+                    _hit = _line.strip()
+        if _hit:
+            _m = re.match(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})"
+                          r".*已导入 (玉豆-\d{4}-\d{2}-\d{2})"
+                          r".*节点约 (\d+) 个", _hit)
+            if _m:
+                _age_d = (datetime.now(LOCAL_TZ).date()
+                          - datetime.strptime(_m.group(1), "%Y-%m-%d")
+                          .date()).days
+                add("玉豆 Clash 导入", _age_d <= 2,
+                    f"{_m.group(1)} {_m.group(2)} 已导入"
+                    f" {_m.group(3)}，节点约 {_m.group(4)} 个",
+                    level="warn" if _age_d > 2 else None)
+            else:
+                add("玉豆 Clash 导入", True, _hit[:80])
+        else:
+            add("玉豆 Clash 导入", False, "日志无导入记录",
+                level="warn")
+    except Exception as exc:
+        add("玉豆 Clash 导入", False, f"取不到（{str(exc)[:60]}）",
+            level="warn")
+    # 东财经典版 + Hammerspoon 是否在运行（v124；点股票名
+    # 跳东财靠这两个，未运行标黄）
+    try:
+        def _running(args):
+            try:
+                return subprocess.run(args, capture_output=True,
+                                      timeout=2).returncode == 0
+            except Exception:
+                return False
+        _em_on = _running(["pgrep", "-f", "东方财富经典版"])
+        _hs_on = _running(["pgrep", "-x", "Hammerspoon"])
+        add("东财/Hammerspoon", _em_on and _hs_on,
+            f"东财经典版 {'运行中' if _em_on else '未运行'}"
+            f" / Hammerspoon {'运行中' if _hs_on else '未运行'}",
+            level=None if (_em_on and _hs_on) else "warn")
+    except Exception as exc:
+        add("东财/Hammerspoon", False, str(exc)[:80], level="warn")
+    # Tailscale 组网状态（v124；离线标黄）
+    try:
+        _ts_detail = ""
+        _ts_on = False
+        for _cli in ("/usr/local/bin/tailscale",
+                     "/Applications/Tailscale.app/Contents/MacOS/"
+                     "Tailscale"):
+            if not os.path.exists(_cli):
+                continue
+            try:
+                _r = subprocess.run(
+                    [_cli, "status", "--json"],
+                    capture_output=True, timeout=2, text=True,
+                    env={**os.environ,
+                         "HOME": os.path.expanduser("~")})
+                _j = json.loads(_r.stdout or "{}")
+                _ips = [i for i in (_j.get("TailscaleIPs") or [])
+                        if i.startswith("100.")]
+                _ts_on = _j.get("BackendState") == "Running"
+                _ts_detail = (f"{'在线' if _ts_on else '离线'}"
+                              f"（{_j.get('BackendState', '?')}）"
+                              + (f" 组网 IP {_ips[0]}" if _ips else ""))
+                break
+            except Exception:
+                continue
+        if not _ts_detail:
+            # CLI 取不到：退到进程 + 100.x 接口地址
+            _proc = subprocess.run(["pgrep", "-f", "Tailscale"],
+                                   capture_output=True,
+                                   timeout=2).returncode == 0
+            _ifc = subprocess.run(["ifconfig"], capture_output=True,
+                                  timeout=2, text=True).stdout
+            _m = re.search(r"inet (100\.\d+\.\d+\.\d+)", _ifc)
+            if _proc or _m:
+                _ts_on = bool(_proc and _m)
+                _ts_detail = (f"{'在线' if _ts_on else '状态不明'}"
+                              + (f" 组网 IP {_m.group(1)}" if _m else "")
+                              + "（进程/接口推断）")
+            else:
+                _ts_detail = "取不到"
+        add("Tailscale 组网", _ts_on, _ts_detail,
+            level=None if _ts_on else "warn")
+    except Exception as exc:
+        add("Tailscale 组网", False, f"取不到（{str(exc)[:60]}）",
+            level="warn")
+    _HEALTH_EXTRA_CACHE[0] = now
+    _HEALTH_EXTRA_CACHE[1] = rows
+    return rows
+
+
 def render_health():
     """v104at（2026-12-16 用户点选）：服务健康页。"""
     rows = []
-    def add(name, ok, detail):
-        rows.append((name, ok, detail))
+    def add(name, ok, detail, level=None):
+        # level: None 按 ok 绿/红；"warn" 黄灯（v124）
+        rows.append((name, ok, detail, level))
     # 隧道
     tun = ""
     try:
@@ -2766,12 +3212,21 @@ def render_health():
     try:
         st = load_json(_MUSE_STRONG_STATE, {}) or {}
         codes = st.get("codes") or {}
-        add("东财 muse/m2 池", bool(codes),
+        add("东财 muse/m2/m1 池", bool(codes),
             f"{st.get('date','—')} muse {len(codes.get('muse') or [])} 只"
-            f" / m2 {len(codes.get('m2') or [])} 只")
+            f" / m2 {len(codes.get('m2') or [])}"
+            f"/{len(codes.get('m2_all') or codes.get('m2') or [])} 只"
+            f" / m1 {len(codes.get('m1') or [])} 只")
     except Exception as exc:
-        add("东财 muse/m2 池", False, str(exc)[:80])
+        add("东财 muse/m2/m1 池", False, str(exc)[:80])
+    rows.extend(_health_extra_rows())
     add("东财 Cookie", bool(_chrome_em_cookie()), "Chrome 自动读取")
+    _ust = _update_state()
+    add("报告服务版本", True,
+        f"v{VERSION}" + (f"（有新版本 v{_ust.get('version')} 待更新）"
+                         if _ust.get("status") == "available"
+                         and int(_ust.get("version") or 0) > VERSION
+                         else ""))
     # 令牌
     stg = _load_settings()
     for name, key in (("知识星球令牌", "zsxq_token"),
@@ -2780,6 +3235,13 @@ def render_health():
                       ("韭研 Cookie", "jy_token")):
         v = (stg.get(key) or "").strip()
         add(name, bool(v), "已保存" if v else "未保存")
+    # 星球投喂（逻辑线邮件桥）
+    try:
+        _push = _zsxq_push_status_text()
+        add("星球投喂", bool(_push) and "已关闭" not in _push,
+            _push or "状态未知")
+    except Exception as exc:
+        add("星球投喂", False, str(exc)[:80])
     # 节点
     nd = load_json(os.path.join(APP_DIR, "nodes-latest.json"), {}) or {}
     add("订阅节点", bool(nd.get("urls")),
@@ -2787,7 +3249,7 @@ def render_health():
     inner = "".join(
         '<div style="padding:10px 22px;display:flex;gap:12px;'
         'border-bottom:1px solid #e5eaf1;align-items:center">'
-        f'<span>{"🟢" if ok else "🔴"}</span>'
+        f'<span>{"🟡" if level == "warn" else "🟢" if ok else "🔴"}</span>'
         f'<b style="width:190px;white-space:nowrap">{name}</b>'
         f'<span style="color:#41546e;word-break:break-all;flex:1">{detail}</span>'
         + (('<button onclick="navigator.clipboard.writeText(\''
@@ -2800,7 +3262,7 @@ def render_health():
             'border:1px solid #c8d2dd;background:#fff;color:#22344d;'
             'text-decoration:none">🌐 浏览器打开</a>')
            if detail.startswith('http') else '')
-        + '</div>' for name, ok, detail in rows)
+        + '</div>' for name, ok, detail, level in rows)
     return _page("🩺 服务健康", "", "各部件状态，红了就是那块挂了。", inner)
 
 
@@ -3422,7 +3884,35 @@ def _zsxq_fix_titles_once():
         pass
 
 
-def _zsxq_store_topic(gid, gname, token, t):
+def _zsxq_file_text_preview(rel, cap=4000):
+    """附件转文本预览（投研页展示用）：DOCX 用 zip+xml，PDF 用
+    Spotlight mdls 抽文本；抽不出返回空串。只预览不落盘。"""
+    full = os.path.join(reports_root(), rel or "")
+    low = (rel or "").lower()
+    try:
+        if low.endswith(".docx"):
+            import zipfile
+            with zipfile.ZipFile(full) as zf:
+                xml = zf.read("word/document.xml").decode(
+                    "utf-8", "ignore")
+            xml = re.sub(r"</w:p>", "\n", xml)
+            text = re.sub(r"<[^>]+>", "", xml)
+        elif low.endswith(".pdf"):
+            out = subprocess.run(
+                ["mdls", "-raw", "-name", "kMDItemTextContent", full],
+                capture_output=True, text=True, timeout=20)
+            text = out.stdout or ""
+            if text.strip() in ("(null)", ""):
+                return ""
+        else:
+            return ""
+    except Exception:
+        return ""
+    text = re.sub(r"\n{3,}", "\n\n", _html.unescape(text)).strip()
+    return text[:cap]
+
+
+def _zsxq_store_topic(gid, gname, token, t, enqueue=True):
     tid = str(t.get("topic_id") or "")
     dt = _zsxq_parse_time(t.get("create_time") or "")
     date_s, time_s = f"{dt:%Y-%m-%d}", f"{dt:%H:%M}"
@@ -3434,15 +3924,37 @@ def _zsxq_store_topic(gid, gname, token, t):
     for u in _zsxq_topic_images(t):
         paras += f'<p><img src="{_esc(u)}"></p>'
     hasfile = False
+    downloaded = {}
     for fm in _zsxq_topic_files(t):
         rel = _zsxq_download_file(token, fm, date_s)
+        if rel:
+            downloaded[str(fm.get("name") or "附件")] = rel
         nm = _esc(str(fm.get("name") or "附件"))
         sz = fm.get("size") or 0
         szs = f"（{sz / 1048576:.1f} MB）" if sz else ""
         if rel:
             hasfile = True
+            feed = ("已投喂逻辑线" if str(fm.get("name") or "")
+                    .lower().endswith((".pdf", ".docx"))
+                    else "未投喂（非 PDF/DOCX）")
             paras += (f'<p>📎 <a href="/files/{_esc(rel)}">{nm}</a>'
-                      f"{szs}</p>")
+                      f"{szs} · {feed}</p>")
+            preview = _zsxq_file_text_preview(rel)
+            if preview:
+                paras += (
+                    '<details style="margin:6px 0 14px">'
+                    '<summary style="cursor:pointer;color:#2563eb">'
+                    "附件转文本预览（投喂逻辑线的内容）</summary>"
+                    '<pre style="white-space:pre-wrap;word-break:'
+                    'break-all;background:#f8fafc;border:1px solid '
+                    '#e2e8f0;border-radius:8px;padding:12px;'
+                    'font-size:14px;line-height:1.7">'
+                    f"{_esc(preview)}</pre></details>")
+            elif str(fm.get("name") or "").lower().endswith(
+                    (".pdf", ".docx")):
+                paras += ('<p style="color:#8494a7;font-size:14px">'
+                          "附件文本本机预览抽取失败，服务端仍会"
+                          "抽取投喂。</p>")
         else:
             paras += f"<p>📎 {nm}{szs}（下载失败，可回星球看）</p>"
     day_dir = os.path.join(reports_root(), date_s)
@@ -3467,11 +3979,355 @@ def _zsxq_store_topic(gid, gname, token, t):
         with open(os.path.join(reports_root(), body_rel), "w",
                   encoding="utf-8") as fh:
             fh.write(_zsxq_post_page(f"{gname} · {title}", sfrag))
-    return {"id": f"zsxq-{gid}-{tid}", "date": date_s, "time": time_s,
-            "subject": f"{gname} · {title}", "full": rel, "body": body_rel,
-            "read": False, "author": gname,
-            "pubtime": f"{date_s} {time_s}", "src": "zsxq", "gid": gid,
-            "hasfile": hasfile, "fmt": 5}
+    entry = {"id": f"zsxq-{gid}-{tid}", "date": date_s, "time": time_s,
+             "subject": f"{gname} · {title}", "full": rel, "body": body_rel,
+             "read": False, "author": gname,
+             "pubtime": f"{date_s} {time_s}", "src": "zsxq", "gid": gid,
+             "hasfile": hasfile, "fmt": 5}
+    if enqueue:
+        # v105：新帖纯文本入邮件桥队列；入队失败不影响存帖主流程。
+        try:
+            files = [{"name": str(fm.get("name") or "附件"),
+                      "size": int(fm.get("size") or 0),
+                      "path": downloaded.get(
+                          str(fm.get("name") or "附件"), "")}
+                     for fm in _zsxq_topic_files(t)]
+            _zsxq_push_enqueue({
+                "id": tid, "gid": gid, "group": gname,
+                "date": date_s, "time": time_s, "title": title,
+                "text": text, "hasfile": bool(files), "files": files})
+        except Exception as exc:
+            log(f"星球推送入队失败 {tid}：{exc}")
+    return entry
+
+
+# ---- v105：星球帖子邮件桥推送（逻辑线用） -------------------------
+# 新抓帖子纯文本先入队（reports 根 zsxq_push_queue.jsonl），推送扫描
+# 整批打包一个 jsonl 附件、用本机 163 SMTP 推给 Muse（复用柚子桥
+# 发送方式与收件地址）；SMTP 成功才清队列，失败保留、同一批最多每
+# 10 分钟重试一次。状态存 reports 根 zsxq_push_state.json。上线首轮
+# 把今天已抓到的帖子补推一次（backfill_date 防重复），更早存量不补。
+# 图片不同步；v109 起 PDF/DOCX 附件本体随信投喂·投研页显示投喂状态·今日附件补推与转文本预览逻辑线#（单份≤12MB、整批≤20MB），服务端抽文本进包。
+# config 开关 zsxq_push_enabled（默认开），收件可 zsxq_push_to 覆盖。
+_ZSXQ_PUSH_LOCK = threading.Lock()
+_ZSXQ_PUSH_QLOCK = threading.Lock()
+_ZSXQ_BACKFILL_DONE = [False]
+
+
+def _zsxq_push_queue_path():
+    return os.path.join(reports_root(), "zsxq_push_queue.jsonl")
+
+
+def _zsxq_push_state_path():
+    return os.path.join(reports_root(), "zsxq_push_state.json")
+
+
+def _zsxq_push_enabled():
+    return bool(CFG.get("zsxq_push_enabled", True))
+
+
+def _zsxq_push_to():
+    return CFG.get("zsxq_push_to") or YOUZI_PUSH_TO
+
+
+def _zsxq_interval_sec(now, settings_min):
+    """星球拉取间隔：工作日 08:30–15:30 每 10 分钟，其余按设置。"""
+    mins = now.hour * 60 + now.minute
+    if now.weekday() < 5 and 8 * 60 + 30 <= mins < 15 * 60 + 30:
+        return 600
+    return max(1, int(settings_min or 30)) * 60
+
+
+def _zsxq_push_load_state():
+    st = load_json(_zsxq_push_state_path(), {})
+    return st if isinstance(st, dict) else {}
+
+
+def _zsxq_push_read_queue():
+    items = []
+    try:
+        with open(_zsxq_push_queue_path(), encoding="utf-8") as fh:
+            for ln in fh:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    it = json.loads(ln)
+                except Exception:
+                    continue
+                if isinstance(it, dict) and it.get("id"):
+                    items.append(it)
+    except OSError:
+        pass
+    return items
+
+
+def _zsxq_push_enqueue(item, force=False):
+    """一条帖子入队；已在队列或已推送过的 id 不重复入队。"""
+    tid = str(item.get("id") or "")
+    if not tid:
+        return False
+    with _ZSXQ_PUSH_QLOCK:
+        sent = set(_zsxq_push_load_state().get("sent_ids") or [])
+        if tid in sent and not force:
+            return False
+        if any(str(x.get("id")) == tid
+               for x in _zsxq_push_read_queue()):
+            return False
+        os.makedirs(reports_root(), exist_ok=True)
+        with open(_zsxq_push_queue_path(), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+    return True
+
+
+def _zsxq_text_of_stored(rel):
+    """已落盘帖子 HTML → 正文纯文本（补推用，只读本地文件）。"""
+    try:
+        with open(os.path.join(reports_root(), rel),
+                  encoding="utf-8", errors="replace") as fh:
+            doc = fh.read()
+    except Exception:
+        return "", []
+    import html as _html
+    files = []
+    for nm, sz in re.findall(
+            r"📎\s*(?:<a[^>]*>)?([^<（]+)(?:</a>)?"
+            r"(?:（([\d.]+)\s*MB）)?", doc):
+        nm = _html.unescape(nm).strip()
+        if nm:
+            files.append({
+                "name": nm,
+                "size": int(float(sz) * 1048576) if sz else 0})
+    doc = re.sub(r"<style.*?</style>", " ", doc, flags=re.S)
+    m = re.search(r'<div class="article">(.*)</div>\s*</body>', doc,
+                  re.S)
+    body = m.group(1) if m else doc
+    body = re.sub(r"</p\s*>", "\n", body)
+    body = re.sub(r"<br\s*/?>", "\n", body)
+    body = re.sub(r"<[^>]+>", "", body)
+    lines = [ln.strip() for ln in _html.unescape(body).splitlines()]
+    for href, nm in re.findall(
+            r'href="/files/([^"]+)"[^>]*>([^<]+)</a>', doc):
+        for f in files:
+            if f.get("name") == _html.unescape(nm).strip() \
+                    and not f.get("path"):
+                f["path"] = _html.unescape(href)
+    return "\n".join(ln for ln in lines if ln), files
+
+
+def _zsxq_push_backfill_today(state):
+    """上线首轮一次性补推：今天已抓到的帖子入队，之后不再补。
+    返回入队条数；已补过（backfill_date 有值）直接返回 0。"""
+    if _ZSXQ_BACKFILL_DONE[0] or state.get("backfill_date"):
+        _ZSXQ_BACKFILL_DONE[0] = True
+        return 0
+    today = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d")
+    with LOCK:
+        mlist = list(load_manifest())
+    n = 0
+    for e in mlist:
+        if e.get("src") != "zsxq" or e.get("date") != today:
+            continue
+        gid = e.get("gid") or ""
+        gname = dict(ZSXQ_GROUPS).get(gid, e.get("author") or "")
+        subj = e.get("subject") or ""
+        title = subj[len(gname) + 3:] if gname and \
+            subj.startswith(gname + " · ") else subj
+        text, files = _zsxq_text_of_stored(e.get("full") or "")
+        item = {
+            "id": str(e.get("id") or "").rsplit("-", 1)[-1],
+            "gid": gid, "group": gname, "date": e.get("date") or today,
+            "time": e.get("time") or "", "title": title, "text": text,
+            "hasfile": bool(e.get("hasfile") or files), "files": files}
+        try:
+            if _zsxq_push_enqueue(item):
+                n += 1
+        except Exception as exc:
+            log(f"星球补推入队失败 {item['id']}：{exc}")
+    state["backfill_date"] = today
+    _ZSXQ_BACKFILL_DONE[0] = True
+    save_json(_zsxq_push_state_path(), state)
+    if n:
+        log(f"星球邮件桥今日补推入队 {n} 条")
+    return n
+
+
+def _zsxq_push_backfill_files_today(state):
+    """v111 一次性补推：今天带附件的帖子重新入队，让附件本体
+    投喂逻辑线（v110 之前推过的只有文件名）。按日期防重复。"""
+    today = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d")
+    if state.get("files_backfill_date") == today:
+        return 0
+    with LOCK:
+        mlist = list(load_manifest())
+    n = 0
+    for e in mlist:
+        if e.get("src") != "zsxq" or e.get("date") != today \
+                or not e.get("hasfile"):
+            continue
+        gid = e.get("gid") or ""
+        gname = dict(ZSXQ_GROUPS).get(gid, e.get("author") or "")
+        text, files = _zsxq_text_of_stored(e.get("full") or "")
+        item = {
+            "id": str(e.get("id") or "").rsplit("-", 1)[-1],
+            "gid": gid, "group": gname, "date": today,
+            "time": e.get("time") or "", "title": "文件补推",
+            "text": text, "hasfile": True, "files": files}
+        try:
+            if _zsxq_push_enqueue(item, force=True):
+                n += 1
+        except Exception as exc:
+            log(f"星球附件补推入队失败 {item['id']}：{exc}")
+    state["files_backfill_date"] = today
+    save_json(_zsxq_push_state_path(), state)
+    if n:
+        log(f"星球附件补推入队 {n} 条")
+    return n
+
+
+def _zsxq_push_build_message(items, now):
+    """整批组装一封推送邮件，返回 (EmailMessage, 附件文件名)。"""
+    fname = f"zsxq-{now:%Y%m%d-%H%M}.jsonl"
+    payload = "\n".join(
+        json.dumps(it, ensure_ascii=False) for it in items) + "\n"
+    msg = EmailMessage()
+    msg["From"] = CFG.get("email", "")
+    msg["To"] = _zsxq_push_to()
+    msg["Subject"] = (f"【星球推送】{now:%Y-%m-%d %H:%M} "
+                      f"新增{len(items)}条")
+    pending, total = [], 0
+    for it in items:
+        for f in (it.get("files") or []):
+            nm = str(f.get("name") or "")
+            rel = str(f.get("path") or "")
+            if not rel or not nm.lower().endswith((".pdf", ".docx")):
+                continue
+            full = os.path.join(reports_root(), rel)
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                continue
+            if size > 12 * 1048576 or total + size > 20 * 1048576:
+                continue
+            with open(full, "rb") as fh:
+                pending.append((nm, fh.read()))
+            total += size
+    msg.set_content(
+        f"星球投研新增 {len(items)} 条，纯文本见附件 jsonl"
+        "（每行一条）。图片未同步；PDF/DOCX 附件本体随信投喂·投研页显示投喂状态·今日附件补推与转文本预览"
+        f"逻辑线（本批 {len(pending)} 份），只作产业知识线索。")
+    for nm, data in pending:
+        msg.add_attachment(
+            data, maintype="application",
+            subtype="pdf" if nm.lower().endswith(".pdf")
+            else "vnd.openxmlformats-officedocument"
+                 ".wordprocessingml.document",
+            filename=nm)
+    msg.add_attachment(payload.encode("utf-8"), maintype="text",
+                       subtype="plain", filename=fname)
+    return msg, fname
+
+
+def _zsxq_push_deliver(msg, fname):
+    """发送一封：DRY 模式只把 .eml 落盘捕获、不连网；否则走 163
+    SMTP_SSL（凭据复用 config 的 email/auth_code，同柚子桥）。"""
+    if os.environ.get("ZSXQ_PUSH_SMTP_DRY") == "1":
+        d = os.environ.get("ZSXQ_PUSH_DRY_DIR") or os.path.join(
+            reports_root(), "zsxq_push_dry")
+        os.makedirs(d, exist_ok=True)
+        stamp = datetime.now(LOCAL_TZ).strftime("%H%M%S")
+        with open(os.path.join(d, fname[:-6] + f"-{stamp}.eml"),
+                  "wb") as fh:
+            fh.write(msg.as_bytes())
+        return
+    with smtplib.SMTP_SSL("smtp.163.com", 465, timeout=30) as srv:
+        srv.login(CFG.get("email", ""), CFG.get("auth_code", ""))
+        srv.send_message(msg)
+
+
+def _zsxq_push_scan():
+    """推送扫描：补推检查＋队列整批发送。成功清已发条目（保留发送
+    期间新入队的），失败保留队列且 10 分钟内不重试同一批。"""
+    if not _ZSXQ_PUSH_LOCK.acquire(blocking=False):
+        return
+    try:
+        if not _zsxq_push_enabled():
+            return
+        state = _zsxq_push_load_state()
+        _zsxq_push_backfill_today(state)
+        _zsxq_push_backfill_files_today(state)
+        items = _zsxq_push_read_queue()
+        if not items:
+            return
+        now_ts = time.time()
+        if now_ts - float(state.get("last_fail_ts") or 0) < 600:
+            return
+        now = datetime.now(LOCAL_TZ)
+        state["last_try"] = now.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            msg, fname = _zsxq_push_build_message(items, now)
+            _zsxq_push_deliver(msg, fname)
+        except Exception as exc:
+            state["last_fail_ts"] = now_ts
+            state["last_error"] = f"{type(exc).__name__}: {exc}"
+            save_json(_zsxq_push_state_path(), state)
+            log(f"星球推送失败（队列保留 {len(items)} 条）：{exc}")
+            return
+        sent_ids = [str(it.get("id")) for it in items]
+        with _ZSXQ_PUSH_QLOCK:
+            remain = [x for x in _zsxq_push_read_queue()
+                      if str(x.get("id")) not in set(sent_ids)]
+            qpath = _zsxq_push_queue_path()
+            if remain:
+                with open(qpath, "w", encoding="utf-8") as fh:
+                    for x in remain:
+                        fh.write(json.dumps(x, ensure_ascii=False)
+                                 + "\n")
+            else:
+                try:
+                    os.remove(qpath)
+                except OSError:
+                    pass
+        state["last_sent"] = now.strftime("%Y-%m-%d %H:%M:%S")
+        state["total_sent"] = int(state.get("total_sent") or 0) \
+            + len(items)
+        state["sent_ids"] = (
+            list(state.get("sent_ids") or []) + sent_ids)[-5000:]
+        state.pop("last_fail_ts", None)
+        state.pop("last_error", None)
+        save_json(_zsxq_push_state_path(), state)
+        log(f"星球推送已发送 {len(items)} 条")
+    except Exception as exc:
+        log(f"星球推送扫描异常：{exc}")
+    finally:
+        _ZSXQ_PUSH_LOCK.release()
+
+
+def zsxq_push_kick():
+    """后台线程触发一次推送扫描（启动时＋每次拉取后＋轮询每轮）。"""
+    try:
+        threading.Thread(target=_zsxq_push_scan, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _zsxq_push_status_text():
+    """星球页状态行小字：已推送累计／上次推送／待推送。"""
+    try:
+        if not _zsxq_push_enabled():
+            return "邮件推送已关闭"
+        state = _zsxq_push_load_state()
+        pending = len(_zsxq_push_read_queue())
+        total = int(state.get("total_sent") or 0)
+        last = (state.get("last_sent") or "")[11:16]
+        parts = [f"邮件推送累计 {total} 条"]
+        if last:
+            parts.append(f"上次推送 {last}")
+        if pending:
+            parts.append(f"待推送 {pending} 条")
+        return " · ".join(parts)
+    except Exception:
+        return ""
 
 
 def _chrome_zsxq_token():
@@ -3614,6 +4470,7 @@ def _zsxq_pull(gid):
     st[gid] = gst
     _zsxq_save_state(st)
     _tok_mark("zsxq", True)
+    zsxq_push_kick()
     return len(new_entries)
 
 
@@ -3700,7 +4557,7 @@ def _zsxq_migrate_some(limit=30):
             if not isinstance(t, dict) or not t.get("topic_id"):
                 continue
             _zsxq_store_topic(gid, dict(ZSXQ_GROUPS).get(gid, ""),
-                              token, t)
+                              token, t, enqueue=False)
             with LOCK:
                 ml = load_manifest()
                 for x in ml:
@@ -3722,7 +4579,8 @@ def zsxq_loop():
                 _zsxq_migrate_some(30)
                 st = _zsxq_state()
                 now = datetime.now(LOCAL_TZ)
-                interval = int(s.get("zsxq_interval_min", 30) or 30) * 60
+                interval = _zsxq_interval_sec(
+                    now, int(s.get("zsxq_interval_min", 30) or 30))
                 for gid, _n in ZSXQ_GROUPS:
                     gst = st.get(gid) or {}
                     due = True
@@ -3745,6 +4603,9 @@ def zsxq_loop():
                             due = True
                     if due:
                         _zsxq_pull_safe(gid)
+                # v105：每轮顺带触发推送扫描（失败重试靠它，扫描内有
+                # 10 分钟限频与空队列早退，不会刷屏发信）。
+                zsxq_push_kick()
         except Exception as e:
             log(f"星球轮询出错：{e}")
         time.sleep(20)
@@ -3801,6 +4662,9 @@ def render_zsxq(gid=None):
                           f"{gst.get('last_new', 0)} 条")
         if gst.get("last_error"):
             status.append(f"{n} 上次出错：{gst['last_error']}")
+    _push_st = _zsxq_push_status_text()
+    if _push_st:
+        status.append(_push_st)
     if status:
         parts.append(
             '<div style="padding:10px 22px 0;color:#5b6b7f;'
@@ -4016,7 +4880,7 @@ def _kpl_seed():
     return None
 
 _KPL_CSS = """
-.kplwrap { max-width:1280px; margin:0 auto; }
+.kplwrap { max-width:1600px; margin:0 auto; }
 .kplgrid { display:grid; grid-template-columns:5fr 7fr; gap:18px;
   margin-top:18px; }
 @media (max-width: 900px) { .kplgrid { grid-template-columns:1fr; } }
@@ -4380,7 +5244,14 @@ kplFastStart();
 function closePlate() {
   document.getElementById('platemask').style.display = 'none';
 }
-function jumpStock(c) { fetch('/jump?code=' + c); }
+function emQuoteUrl(c) { c = String(c);
+  var p = c.indexOf('920') === 0 ? 'bj' : /^[69]/.test(c) ? 'sh'
+        : /^[48]/.test(c) ? 'bj' : 'sz';
+  return 'https://quote.eastmoney.com/' + p + c + '.html'; }
+function jumpStock(c) {
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    location.href = emQuoteUrl(c); return; }
+  fetch('/jump?code=' + c); }
 function ppEsc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
@@ -5350,6 +6221,26 @@ def _kpl_buckets(info):
             ("5~7%", g("-6") + g("-7"), "#2f9257"),
             ("7%<", g("-8") + g("-9") + g("-10"), "#1e7d46"),
             ("跌停", g("DT"), "#145c34")]
+
+
+def _em_quote_url(code):
+    """东财个股页链接：手机上点开会唤起东财 App 个股页
+    （2026-12-17 用户手机实测），电脑上是网页版。"""
+    c = str(code or "")
+    if c.startswith("920"):
+        p = "bj"
+    elif c[:1] in ("6", "9"):
+        p = "sh"
+    elif c[:1] in ("4", "8"):
+        p = "bj"
+    else:
+        p = "sz"
+    return f"https://quote.eastmoney.com/{p}{c}.html"
+
+
+def _is_mobile_ua(handler):
+    ua = handler.headers.get("User-Agent", "") or ""
+    return any(k in ua for k in ("Android", "iPhone", "iPad", "iPod"))
 
 
 def _stk(code, name):
@@ -7910,6 +8801,23 @@ def _em_restart_async():
     return True
 
 
+def _muse_backup_plist(path):
+    """写自选文件前备份：滚动份 .bak-addmuse + 带日期历史份
+    .bak-YYYYMMDD（每日首写留，防滚动份被坏数据覆盖，
+    2026-12-18 v119 闪退教训）。"""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        with open(path + ".bak-addmuse", "wb") as fh:
+            fh.write(raw)
+        dated = path + ".bak-" + datetime.now(LOCAL_TZ).strftime("%Y%m%d")
+        if not os.path.exists(dated):
+            with open(dated, "wb") as fh:
+                fh.write(raw)
+    except OSError:
+        pass
+
+
 def _muse_add_codes(items, batch=False, restart=False, group_name="muse"):
     """items: [(code, name), ...]（已校验、去重）。把 muse 组里缺的
     一次写入（版本号只 +1；全已存在则不碰文件）。restart=True 且
@@ -7960,13 +8868,7 @@ def _muse_add_codes(items, batch=False, restart=False, group_name="muse"):
             except (TypeError, ValueError):
                 gv = 0
             group["groupVersion"] = gv + 1
-            try:
-                with open(path, "rb") as fh:
-                    raw = fh.read()
-                with open(path + ".bak-addmuse", "wb") as fh:
-                    fh.write(raw)
-            except OSError:
-                pass
+            _muse_backup_plist(path)
             tmp = path + ".tmp-addmuse"
             with open(tmp, "wb") as fh:
                 plistlib.dump(data, fh, fmt=plistlib.FMT_XML)
@@ -8037,13 +8939,7 @@ def _muse_clear(group_name="muse"):
             except (TypeError, ValueError):
                 gv = 0
             group["groupVersion"] = gv + 1
-            try:
-                with open(path, "rb") as fh:
-                    raw = fh.read()
-                with open(path + ".bak-addmuse", "wb") as fh:
-                    fh.write(raw)
-            except OSError:
-                pass
+            _muse_backup_plist(path)
             tmp = path + ".tmp-addmuse"
             with open(tmp, "wb") as fh:
                 plistlib.dump(data, fh, fmt=plistlib.FMT_XML)
@@ -8072,6 +8968,23 @@ _MUSE_TAKE_SECTIONS = ("正式", "走强名单", "买点型选股", "黄线回�
                        "ruobing", "核心", "名单")
 
 
+def _extract_chengjie_codes(html):
+    """v123（2026-12-19 用户定）：买点型选股表「买点类型」列
+    精确为「承接型」或「低吸型·下杀收回」（已过量能门正式票；
+    未过门行标注带「（提示）」不收）的行，取其 emjump 代码。
+    这类回踩承接票走额外通道动态进 m1+m2：守 MA5 留池
+    （可回踩黄线下），破 MA5 踢且不自动回池，须新报告
+    重新承接确认才再进。"""
+    out = []
+    for row in re.split(r"<tr[\s>]", html):
+        if ">承接型<" not in row and ">低吸型·下杀收回<" not in row:
+            continue
+        m = re.search(r"emjump\?code=(\d{6})", row)
+        if m and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
 def _auto_muse_lists(html_texts, date_s, subject):
     """v104（2026-12-16 用户定「所有的」）：竞价/滚动/八份/尾盘/
     买点/黄线/超预期报告的正式名单（含走强名单）代码自动写入
@@ -8096,7 +9009,15 @@ def _auto_muse_lists(html_texts, date_s, subject):
         for code in re.findall(r"emjump\?code=(\d{6})", seg):
             if code not in codes:
                 codes.append(code)
-    if not codes:
+    # v123 承接通道：买点型表承接型/下杀收回过门行（在走强
+    # 名单段之前，须扫全文按行识别型别）
+    cj_codes = []
+    if "买点型选股" in subject:
+        for html in html_texts:
+            for code in _extract_chengjie_codes(html):
+                if code not in cj_codes:
+                    cj_codes.append(code)
+    if not codes and not cj_codes:
         return
     state = {}
     try:
@@ -8104,30 +9025,50 @@ def _auto_muse_lists(html_texts, date_s, subject):
             state = json.load(fh)
     except Exception:
         pass
-    # 2026-12-16 用户定：黄线/买点报告进 m2 分组，其余进 muse
-    group_name = ("m2" if ("买点型选股" in subject
-                           or "黄线回收" in subject) else "muse")
+    # 2026-12-16 用户定：黄线/买点报告进 m2，其余进 muse。
+    # v120（2026-12-18 用户定）：m2 改动态，候选与展示分离——
+    # 走强票先进 codes.m2_all 候选池，codes.m2 是双线筛选结果，
+    # 由 3 分钟守护轮次镜像写入 m2 分组（掉线踢出、站回回池）。
+    strong = ("买点型选股" in subject or "黄线回收" in subject)
+    group_name = "m2" if strong else "muse"
+    bucket_key = "m2_all" if strong else "muse"
     if state.get("date") != date_s:
         _muse_clear("muse")
         _muse_clear("m2")
-        state = {"date": date_s, "codes": {"muse": [], "m2": []}}
+        _muse_clear("m1")
+        state = {"date": date_s,
+                 "codes": {"muse": [], "m2": [], "m2_all": [], "m1": [],
+                           "chengjie": []}}
     if isinstance(state.get("codes"), list):
         state["codes"] = {"muse": state["codes"], "m2": []}
     state.setdefault("codes", {"muse": [], "m2": []})
-    bucket = state["codes"].setdefault(group_name, [])
+    # 兼容迁移：旧 state 只有 m2 时，候选池初始化为现有 m2 名单
+    if "m2_all" not in state["codes"]:
+        state["codes"]["m2_all"] = list(state["codes"].get("m2") or [])
+    bucket = state["codes"].setdefault(bucket_key, [])
     if "重置补写" in subject:
         # 清空该组累计与文件，按本封名单重写（纠错用）
         bucket = []
-        state["codes"][group_name] = bucket
+        state["codes"][bucket_key] = bucket
+        if strong:
+            state["codes"]["m2"] = []
         _muse_clear(group_name)
     for c in codes:
         if c not in bucket:
             bucket.append(c)
-    _muse_add_codes([(c, "") for c in bucket], batch=True,
-                    group_name=group_name)
-    threading.Thread(target=_cloud_sync,
-                     args=(group_name, list(bucket)),
-                     daemon=True).start()
+    if cj_codes:
+        cj_bucket = state["codes"].setdefault("chengjie", [])
+        for c in cj_codes:
+            if c not in cj_bucket:
+                cj_bucket.append(c)
+        log(f"承接通道入池候选 {len(cj_codes)} 只：{cj_codes}")
+    if not strong:
+        _muse_add_codes([(c, "") for c in bucket], batch=True,
+                        group_name=group_name)
+        threading.Thread(target=_cloud_sync,
+                         args=(group_name, list(bucket)),
+                         daemon=True).start()
+    # strong：只入候选池，m2 分组等守护轮次（≤3 分钟）筛选后镜像
     try:
         os.makedirs(APP_DIR, exist_ok=True)
         with open(_MUSE_STRONG_STATE, "w", encoding="utf-8") as fh:
@@ -8167,11 +9108,354 @@ def _muse_guard_loop():
             if isinstance(buckets, list):
                 buckets = {"muse": buckets}
             for gname, bucket in buckets.items():
+                if gname != "muse":
+                    # m1/m2 由双线守护镜像维护，m2_all 是候选池；
+                    # 补写会把掉线踢出的票加回，m2_all 更不是分组名
+                    continue
                 if bucket:
                     _muse_add_codes([(c, "") for c in bucket],
                                     batch=True, group_name=gname)
         except Exception:
             pass
+
+
+# ---------------- v118：m1 双线池（2026-12-18 用户定） ----------------
+# 底池=muse 当日名单，筛现价同时站上黄线（当日均价 VWAP=
+# 成交额/成交量）与 5 日线（前4日收盘+现价 MA5）的票，镜像
+# 写入东财 m1 分组（本地+云同步），盘中每 3 分钟刷新、掉线移出。
+
+_M1_MA5_CACHE = os.path.join(APP_DIR, "m1-ma5-cache.json")
+
+
+def _m1_symbol(code):
+    if code.startswith(("92", "43", "83", "87", "88")):
+        return "bj" + code
+    if code.startswith("6"):
+        return "sh" + code
+    return "sz" + code
+
+
+def _m1_quotes(codes):
+    """腾讯批量报价：{code: (现价, 成交量手, 成交额元)}。
+    字段 f[3]=现价 f[6]=成交量(手) f[37]=成交额(万元)。"""
+    out = {}
+    for i in range(0, len(codes), 60):
+        batch = codes[i:i + 60]
+        url = "https://qt.gtimg.cn/q=" + ",".join(
+            _m1_symbol(c) for c in batch)
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0"})
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}))
+            raw = opener.open(req, timeout=15).read()
+            txt = raw.decode("gbk", errors="replace")
+        except Exception as exc:
+            log(f"m1 报价拉取失败（{len(batch)}只）：{exc}")
+            continue
+        for line in txt.splitlines():
+            if '="' not in line:
+                continue
+            sym = line.split("=")[0].replace("v_", "").strip()
+            code = sym[2:]
+            f = line.split('"')[1].split("~")
+            if len(f) <= 37:
+                continue
+            try:
+                price = float(f[3]); vol = float(f[6])
+                amt = float(f[37]) * 1e4
+            except (ValueError, IndexError):
+                continue
+            if price > 0:
+                out[code] = (price, vol, amt)
+        time.sleep(0.3)
+    return out
+
+
+def _m1_fetch_closes_tencent(sym, today):
+    url = ("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+           f"?param={sym},day,,,10,qfq")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0"})
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}))
+    data = json.loads(opener.open(req, timeout=10).read())
+    node = (data.get("data") or {}).get(sym) or {}
+    rows = node.get("qfqday") or node.get("day") or []
+    hist = [r for r in rows if r and r[0] < today]
+    if len(hist) >= 4:
+        return [float(r[2]) for r in hist[-4:]]
+    return None
+
+
+def _m1_fetch_closes_sina(sym, today):
+    """备源：新浪日K（不复权，除权日附近 MA5 略偏，仅兜底）。"""
+    url = ("https://money.finance.sina.com.cn/quotes_service/api/"
+           "json_v2.php/CN_MarketData.getKLineData"
+           f"?symbol={sym}&scale=240&ma=no&datalen=10")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0",
+                      "Referer": "https://finance.sina.com.cn"})
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}))
+    rows = json.loads(opener.open(req, timeout=10).read())
+    hist = [r for r in rows if r.get("day", "") < today]
+    if len(hist) >= 4:
+        return [float(r["close"]) for r in hist[-4:]]
+    return None
+
+
+# v123（2026-12-18 用户定）：每轮补拉上限。v122 首轮串行拉约
+# 200 只后腾讯限流、其余整批静默失败，缓存卡在 200 只，
+# 缺 MA5 的票在 m2 里无限保留（翔楼新材双破仍在池）。
+# 改为分轮补拉＋调用方按优先级排序（m2 候选/池内票在前），
+# 腾讯失败换新浪备源，失败计数进日志。
+_M1_FETCH_PER_ROUND = 60
+
+
+def _m1_prev_closes(codes, today):
+    """前4个交易日收盘价（不含今日）：腾讯前复权日K逐只拉，
+    每日缓存到 APP_DIR/m1-ma5-cache.json，之后只补缺失。
+    codes 顺序即补拉优先级，每轮至多补 _M1_FETCH_PER_ROUND 只，
+    剩余下轮继续。返回 {code: [c1,c2,c3,c4]}（旧→新）；
+    拉不到的不在 dict 里。"""
+    cache = {}
+    try:
+        with open(_M1_MA5_CACHE, encoding="utf-8") as fh:
+            cache = json.load(fh)
+    except Exception:
+        cache = {}
+    if cache.get("date") != today:
+        cache = {"date": today, "closes": {}}
+    closes = cache.setdefault("closes", {})
+    missing = [c for c in codes if c not in closes]
+    todo = missing[:_M1_FETCH_PER_ROUND]
+    ok = fail = 0
+    for code in todo:
+        sym = _m1_symbol(code)
+        got = None
+        for fetch in (_m1_fetch_closes_tencent,
+                      _m1_fetch_closes_sina):
+            try:
+                got = fetch(sym, today)
+            except Exception:
+                got = None
+            if got:
+                break
+            time.sleep(0.25)
+        if got:
+            closes[code] = got
+            ok += 1
+        else:
+            fail += 1
+        time.sleep(0.25)
+    if todo:
+        log(f"MA5 缓存补拉：本轮 {len(todo)} 只成功 {ok} 失败 {fail}，"
+            f"缓存共 {len(closes)} 只，仍缺 {len(missing) - ok} 只")
+        try:
+            os.makedirs(APP_DIR, exist_ok=True)
+            tmp = _M1_MA5_CACHE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(cache, fh)
+            os.replace(tmp, _M1_MA5_CACHE)
+        except OSError as exc:
+            log(f"MA5 缓存写失败：{exc}")
+    return {c: closes[c] for c in codes if c in closes}
+
+
+def _m1_data_missing(code, quotes, prev_closes):
+    q = quotes.get(code)
+    pc = prev_closes.get(code)
+    if q is None or not pc or len(pc) < 4:
+        return True
+    return q[1] <= 0 or q[2] <= 0
+
+
+def _m1_filter(codes, quotes, prev_closes, prev_m1,
+               missing_streak=None, below_ma5_streak=None):
+    """纯筛选逻辑（可离线测）：站双线进、破黄线出。
+    v123：报价/MA5 缺失只保留一轮防误删，连续缺失第 2 轮起
+    踢出展示池（候选池不动，数据回来站双线自动回池）。
+    破 MA5 两次确认（2026-12-19 用户定）：池内票现价低于
+    MA5 先记一轮，连续两轮都低于才踢，站回清零（计数由
+    调用方维护）；池外票低于 MA5 不新进。
+    missing_streak/below_ma5_streak={code: 含本轮连续轮数}。"""
+    streak = missing_streak or {}
+    below = below_ma5_streak or {}
+    out = []
+    for code in codes:
+        if _m1_data_missing(code, quotes, prev_closes):
+            if code in prev_m1 and streak.get(code, 1) < 2:
+                out.append(code)
+            continue
+        price, vol, amt = quotes[code]
+        pc = prev_closes[code]
+        vwap = amt / (vol * 100)
+        ma5 = (sum(pc[-4:]) + price) / 5
+        if price > vwap and price > ma5:
+            out.append(code)
+        elif (price > vwap and code in prev_m1
+              and below.get(code, 1) < 2):
+            out.append(code)  # 破 MA5 第一轮，待确认
+    return out
+
+
+def _chengjie_filter(codes, quotes, prev_closes,
+                     missing_streak=None, below_ma5_streak=None):
+    """承接通道留池判定（v123，可离线测）：只看 MA5——守
+    5 日线留池（回踩黄线下可以），破 MA5 两次确认后踢出
+    且从承接名单移除（调用方持久化返回值），站回来不
+    自动回池，须新报告重新确认。缺数据连续第 2 轮踢。"""
+    streak = missing_streak or {}
+    below = below_ma5_streak or {}
+    out = []
+    for code in codes:
+        if _m1_data_missing(code, quotes, prev_closes):
+            if streak.get(code, 1) < 2:
+                out.append(code)
+            continue
+        price = quotes[code][0]
+        ma5 = (sum(prev_closes[code][-4:]) + price) / 5
+        if price > ma5 or below.get(code, 1) < 2:
+            out.append(code)
+    return out
+
+
+def _m1_refresh_once():
+    """v118 m1 + v120 m2 双线动态池同一轮刷新：
+    m1 底池=muse 名单，m2 底池=codes.m2_all 候选名单；
+    报价/MA5 只拉并集一份，分别筛选后镜像写入各自组。"""
+    today = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d")
+    try:
+        with open(_MUSE_STRONG_STATE, encoding="utf-8") as fh:
+            state = json.load(fh)
+    except Exception:
+        return
+    if state.get("date") != today:
+        return
+    buckets = state.get("codes") or {}
+    if isinstance(buckets, list):
+        buckets = {"muse": buckets}
+    muse_codes = list(buckets.get("muse") or [])
+    # 兼容迁移：旧 state 只有 m2 时，候选池初始化为现有 m2 名单
+    if "m2_all" in buckets:
+        m2_all = list(buckets.get("m2_all") or [])
+    else:
+        m2_all = list(buckets.get("m2") or [])
+    prev = {"m1": list(buckets.get("m1") or []),
+            "m2": list(buckets.get("m2") or [])}
+    chengjie = list(buckets.get("chengjie") or [])
+    pools = {"m1": muse_codes, "m2": m2_all}
+    union = list(dict.fromkeys(muse_codes + m2_all + chengjie))
+    if not union:
+        return
+    quotes = _m1_quotes(union)
+    if not quotes:
+        log("m1/m2 刷新：报价全缺失，本轮跳过（保留上轮）")
+        return
+    # 补拉优先级：m2 候选与池内票在前，muse 底池在后（v123）
+    fetch_order = list(dict.fromkeys(
+        chengjie + m2_all + prev["m2"] + prev["m1"] + muse_codes))
+    prev_closes = _m1_prev_closes(fetch_order, today)
+    # 连续缺失轮数（v123）：数据回来清零，缺失累加，持久化到
+    # state.m1_missing；报价全缺失已在上面整轮跳过、不计数。
+    streak = {}
+    if isinstance(state.get("m1_missing"), dict):
+        streak = {c: int(n) for c, n in
+                  state["m1_missing"].items()
+                  if isinstance(n, (int, float))}
+    # 破 MA5 连续轮数（v123 两次确认）：缺数据轮次不计数
+    # 也不清零（走缺数据规则），站回 MA5 上方清零。
+    below = {}
+    if isinstance(state.get("m1_below_ma5"), dict):
+        below = {c: int(n) for c, n in
+                 state["m1_below_ma5"].items()
+                 if isinstance(n, (int, float))}
+    for code in union:
+        if _m1_data_missing(code, quotes, prev_closes):
+            streak[code] = streak.get(code, 0) + 1
+        else:
+            streak.pop(code, None)
+            price = quotes[code][0]
+            ma5 = (sum(prev_closes[code][-4:]) + price) / 5
+            if price <= ma5:
+                below[code] = below.get(code, 0) + 1
+            else:
+                below.pop(code, None)
+    kicked = [c for c in prev["m1"] + prev["m2"]
+              if streak.get(c, 0) >= 2]
+    if kicked:
+        log(f"双线池缺数据踢出（连续≥2轮）：{sorted(set(kicked))}")
+    # 留池统一口径（v123，2026-12-19 用户定）：站上黄线+MA5
+    # （双线通道，破黄线踢、站回自动回池），或有承接确认且
+    # 守 MA5（承接通道，可回踩黄线下；破 MA5 踢且不自动
+    # 回池，须新报告重新确认）。承接票额外进 m1+m2 两池。
+    cj_keep = _chengjie_filter(chengjie, quotes, prev_closes,
+                               streak, below)
+    cj_dead = [c for c in chengjie if c not in cj_keep]
+    if cj_dead:
+        log(f"承接通道踢出（破MA5/缺数据）：{cj_dead}")
+    results = {}
+    for gname, base in pools.items():
+        dual = _m1_filter(base, quotes, prev_closes,
+                          set(prev[gname]), streak, below)
+        results[gname] = list(dict.fromkeys(dual + cj_keep))
+        # 镜像写入：先清后加（掉线移出、站回回池）；分组均为
+        # 既有 muse/m1/m2，不新建组（v119 闪退教训）
+        _muse_clear(gname)
+        if results[gname]:
+            _muse_add_codes([(c, "") for c in results[gname]],
+                            batch=True, group_name=gname)
+        threading.Thread(target=_cloud_sync,
+                         args=(gname, list(results[gname])),
+                         daemon=True).start()
+    # 存回 state（重读防覆盖 _auto_muse_lists 的并发写入）
+    try:
+        with open(_MUSE_STRONG_STATE, encoding="utf-8") as fh:
+            state = json.load(fh)
+        if state.get("date") == today:
+            codes = state.get("codes") or {}
+            if isinstance(codes, list):
+                codes = {"muse": codes}
+            codes["m1"] = results["m1"]
+            codes["m2"] = results["m2"]
+            if "m2_all" not in codes:
+                codes["m2_all"] = m2_all
+            # 承接名单存回保留名单，并保留刷新期间新邮件刚
+            # 确认入池的票（不在本轮旧名单里的）
+            fresh = [c for c in (codes.get("chengjie") or [])
+                     if c not in chengjie and c not in cj_keep]
+            codes["chengjie"] = cj_keep + fresh
+            state["codes"] = codes
+            state["m1_missing"] = streak
+            state["m1_below_ma5"] = below
+            # v124：健康页显示上次刷新时间
+            state["m1_last_refresh"] = datetime.now(LOCAL_TZ) \
+                .strftime("%Y-%m-%d %H:%M:%S")
+            with open(_MUSE_STRONG_STATE, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+    except Exception as exc:
+        log(f"m1/m2 状态存回失败：{exc}")
+    log(f"双线池刷新：m1 底池 {len(muse_codes)} 留池 "
+        f"{len(results['m1'])}；m2 候选 {len(m2_all)} 留池 "
+        f"{len(results['m2'])}；承接通道 {len(cj_keep)} 只"
+        f"（报价覆盖 {len(quotes)}）")
+
+
+def _m1_guard_loop():
+    """v118/v120：工作日 09:25–15:05 每 3 分钟刷新 m1/m2 双线池。"""
+    while True:
+        time.sleep(180)
+        try:
+            if not _load_settings().get("m1_enabled", True):
+                continue
+            _now = datetime.now(LOCAL_TZ)
+            if _now.weekday() >= 5 or not (
+                    (9, 25) <= (_now.hour, _now.minute) <= (15, 5)):
+                continue
+            _m1_refresh_once()
+        except Exception as exc:
+            log(f"m1/m2 守护异常：{exc}")
 
 
 # ---------------- v104w：东财云端自选同步（myfavor 接口） ----------------
@@ -8314,6 +9598,19 @@ def _cloud_sync(group_name, codes):
             time.sleep(0.2)
         log(f"云端同步 {group_name}：云端 {len(want)} 只"
             f"（加 {len(want-have)} 删 {len(have-want)}）")
+        # v124：健康页显示云同步上次成功时间
+        try:
+            _csp = os.path.join(APP_DIR, "cloud-sync-state.json")
+            _cs = load_json(_csp, {}) or {}
+            _now_s = datetime.now(LOCAL_TZ) \
+                .strftime("%Y-%m-%d %H:%M:%S")
+            _cs[group_name] = _now_s
+            _cs["last"] = _now_s
+            _cs["last_group"] = group_name
+            with open(_csp, "w", encoding="utf-8") as fh:
+                json.dump(_cs, fh)
+        except Exception:
+            pass
     except Exception as exc:
         log(f"云端同步 {group_name} 失败：{exc}")
 
@@ -8880,7 +10177,7 @@ def _index_stamp():
         return ""
     latest = entries[0]["date"]
     rows = [e for e in entries if e["date"] == latest]
-    return f"{latest}:{len(rows)}:{rows[0].get('id', '')}"
+    return f"v{VERSION}:{latest}:{len(rows)}:{rows[0].get('id', '')}"
 
 
 def _autorefresh_html():
@@ -8901,6 +10198,7 @@ def _autorefresh_html():
         "location.reload();}})"
         ".catch(function(){});"
         "},30000);"
+        "setInterval(function(){fetch('/weather.json').then(function(r){return r.json()}).then(function(j){var el=document.getElementById('headright');if(el&&j.wx){el.textContent=el.textContent.replace(/ · 燕郊[^·]*$/, '')+' · '+j.wx;}}).catch(function(){});},600000);"
         "})();</script>")
 
 
@@ -8921,7 +10219,7 @@ _PAGE_CACHE = {}
 def render_index():
     """列表页渲染缓存：manifest/设置没变就回缓存页，不整页重拼
     （2026-11-09 性能版；键含当天日期，防跨日不刷新）。"""
-    ck = (datetime.now().strftime("%Y-%m-%d") + "|"
+    ck = (datetime.now().strftime("%Y-%m-%d-%H") + str(datetime.now().minute // 30) + "|"
           + _mtime_key(manifest_path(), SETTINGS_PATH,
                        youzi_push_state_path()))
     hit = _PAGE_CACHE.get("index")
@@ -8964,7 +10262,7 @@ def _render_index_fresh():
             f'<span class="arrow">查看 →</span></div>')
     parts.append("</div></div>")
     return _page_bg("选股报告 · 本地",
-                 f"{latest} · 最新一天 · 更新 {datetime.now():%H:%M}",
+                 f"{latest} · 最新一天 · 更新 {datetime.now():%H:%M}" + (f" · {_yanjiao_weather()}" if _yanjiao_weather() else ""),
                  "点行打开完整版；行尾按钮看正文，或在访达里定位源文件。",
                  "".join(parts)).replace(
         "</body>", _autorefresh_html() + "</body>", 1)
@@ -9720,7 +11018,14 @@ function newsTab(w) {
     'ntab' + (w === 'fast' ? ' on' : '');
 }
 function openExt(u) { fetch('/openurl?u=' + encodeURIComponent(u)); }
-function jumpCode(c) { fetch('/jump?code=' + c); }
+function emQuoteUrl(c) { c = String(c);
+  var p = c.indexOf('920') === 0 ? 'bj' : /^[69]/.test(c) ? 'sh'
+        : /^[48]/.test(c) ? 'bj' : 'sz';
+  return 'https://quote.eastmoney.com/' + p + c + '.html'; }
+function jumpCode(c) {
+  if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    location.href = emQuoteUrl(c); return; }
+  fetch('/jump?code=' + c); }
 var fsTriedN = false;
 function toggleFS() {
   if (document.fullscreenElement) { document.exitFullscreen(); return; }
@@ -9874,7 +11179,8 @@ def render_settings():
     natok_status = "已设置" if (CFG or {}).get("natapp_token") else "未设置"
     _mod_chk = {k: (" checked" if s.get(k, True) else "")
                 for k in ("tunnel_enabled_mod", "nodes_enabled",
-                          "health_enabled", "browser_enabled")}
+                          "health_enabled", "browser_enabled", "m1_enabled",
+                          "update_enabled")}
     _tgbtok = (s.get("tgb_token") or "").strip()
     tgb_tok_status = (f"已保存（尾号 …{_tgbtok[-4:]}）" if _tgbtok
                       else "还没保存")
@@ -10051,6 +11357,12 @@ function saveXqToken() {{
     <label><input type="checkbox"{_mod_chk['browser_enabled']}
       onchange="setOpt('browser_enabled=' + (this.checked ? '1' : '0'),
         this.checked ? '浏览器模块已启用' : '浏览器模块已关闭')"> 🌐 浏览器</label>
+    <label><input type="checkbox"{_mod_chk['m1_enabled']}
+      onchange="setOpt('m1_enabled=' + (this.checked ? '1' : '0'),
+        this.checked ? 'm1/m2双线池已启用' : 'm1/m2双线池已关闭')"> 🎯 m1/m2双线池</label>
+    <label><input type="checkbox"{_mod_chk['update_enabled']}
+      onchange="setOpt('update_enabled=' + (this.checked ? '1' : '0'),
+        this.checked ? '半自动更新已启用' : '半自动更新已关闭')"> 🔄 半自动更新</label>
     <span style="color:#7286a0;font-size:12.5px">关掉后导航入口隐藏、页面不可访问</span>
   </div>
   <div style="{row}">
@@ -10206,7 +11518,8 @@ def _render_home_fresh():
     now = datetime.now()
     wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六",
           "星期日"][now.weekday()]
-    dateline = f"{now:%Y-%m-%d} {wd} · 更新 {now:%H:%M}"
+    _wx = _yanjiao_weather()
+    dateline = f"{now:%Y-%m-%d} {wd} · 更新 {now:%H:%M}" + (f" · {_wx}" if _wx else "")
     if entries:
         latest = max(groups)
         sub = (f"今日 {len(groups[latest])} 份 · 历史 {len(groups)} 天 "
@@ -10286,7 +11599,7 @@ def _render_home_fresh():
 <style>{_PAGE_CSS}{_NAV_CSS}</style></head><body>
 <div class="navwrap">
   <div class="navtop"><div class="navttl">📈 选股报告 · 导航</div>
-  <div class="navdate">{dateline}</div></div>
+  <div class="navdate" id="navdate">{dateline}</div></div>
   <div class="modes">
     <span class="mode on" data-m="report"
       onclick="setMode('report')">搜报告</span>
@@ -10317,6 +11630,14 @@ def _render_home_fresh():
   onclick="manualFetch()">↻ 获取邮件</button>
 <button class="quitbtn" onclick="goNav('/home')">🏠 主页</button>
 <script>{_NAV_JS}</script>
+<script>
+setInterval(function(){{fetch('/weather.json').then(function(r){{return r.json()}}).then(function(j){{
+  var el=document.getElementById('navdate'); if(!el||!j.wx) return;
+  var n=new Date(),p=function(x){{return (x<10?'0':'')+x}};
+  var wd=['星期日','星期一','星期二','星期三','星期四','星期五','星期六'][n.getDay()];
+  el.textContent=n.getFullYear()+'-'+p(n.getMonth()+1)+'-'+p(n.getDate())+' '+wd+' · 更新 '+p(n.getHours())+':'+p(n.getMinutes())+' · '+j.wx;
+}}).catch(function(){{}})}},600000);
+</script>
 </body></html>"""
 
 
@@ -10878,10 +12199,46 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
 
+    def _update_gate_ok(self):
+        """外网更新须过设置密码门（与设置同级）；本机/局域网免密。"""
+        _spw = (CFG or {}).get("settings_password") or ""
+        if not _spw:
+            return True
+        if not (self.headers.get("CF-Connecting-IP") or
+                "natapp" in (self.headers.get("Host") or "")):
+            return True
+        _tok = hashlib.sha256(("settings:" + _spw).encode()).hexdigest()
+        return ("settings_ok=" + _tok) in (
+            self.headers.get("Cookie") or "")
+
     def do_POST(self):
         if not self._auth_ok():
             return
         parsed = urlparse(self.path)
+        if parsed.path in ("/update/apply", "/update/dismiss"):
+            if not self._update_gate_ok():
+                data = json.dumps(
+                    {"ok": False,
+                     "error": "外网更新须先在设置页输入设置密码"},
+                    ensure_ascii=False).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type",
+                                 "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers(); self.wfile.write(data); return
+            if parsed.path == "/update/dismiss":
+                st = _update_state()
+                st["dismissed_until"] = time.time() + 24 * 3600
+                _save_update_state(st)
+                payload = {"ok": True}
+            else:
+                payload = _apply_update()
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers(); self.wfile.write(data); return
         if parsed.path == "/settings-unlock":
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n).decode("utf-8", "replace")
@@ -10993,6 +12350,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth_ok():
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/update/status":
+            st = _update_state()
+            payload = {"version": VERSION,
+                       "status": st.get("status"),
+                       "available": (st.get("version")
+                                     if st.get("status") == "available"
+                                     else None)}
+            data = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers(); self.wfile.write(data); return
         if parsed.path == "/annot/get":
             key = parse_qs(parsed.query).get("key", [""])[0]
             data = json.dumps(_annot_get(key),
@@ -11652,7 +13021,8 @@ class Handler(BaseHTTPRequestHandler):
             if "art_enabled" in q:
                 s["art_enabled"] = q["art_enabled"][0] in ("1", "true", "on")
             for _mk in ("tunnel_enabled_mod", "nodes_enabled",
-                        "health_enabled", "browser_enabled"):
+                        "health_enabled", "browser_enabled", "m1_enabled",
+                        "update_enabled"):
                 if _mk in q:
                     s[_mk] = q[_mk][0] in ("1", "true", "on")
             if "zsxq_min" in q:
@@ -11723,6 +13093,15 @@ class Handler(BaseHTTPRequestHandler):
             data = render_settings().encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if parsed.path == "/weather.json":
+            data = json.dumps({"wx": _yanjiao_weather()},
+                              ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -11999,6 +13378,13 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/jump":
             code = parse_qs(parsed.query).get("code", [""])[0]
             if code.isdigit() and len(code) == 6:
+                if _is_mobile_ua(self):
+                    # 手机端：302 到东财个股页，系统唤起东财 App；
+                    # 不再触发 Mac 经典版（2026-12-17 用户定）
+                    self.send_response(302)
+                    self.send_header("Location", _em_quote_url(code))
+                    self.end_headers()
+                    return
                 try:
                     subprocess.Popen(
                         ["open", f"hammerspoon://emjump?code={code}"])
@@ -12206,7 +13592,15 @@ class Handler(BaseHTTPRequestHandler):
                        'setTimeout(function(){'
                        'if(!document.fullscreenElement)fb()},700);'
                        '}catch(e){fb()}}'
+                       'function emQuoteUrl(c){c=String(c);'
+                       'var p=c.indexOf("920")===0?"bj":'
+                       '/^[69]/.test(c)?"sh":/^[48]/.test(c)?"bj":"sz";'
+                       'return "https://quote.eastmoney.com/"+p+c+'
+                       '".html"}'
                        'function jumpStock(c){'
+                       'if(/Android|iPhone|iPad|iPod/i.test('
+                       'navigator.userAgent)){'
+                       'location.href=emQuoteUrl(c);return}'
                        'fetch("/jump?code=" + c)}'
                        '</script>'
                        '<style>body{background:#0a1220 '
@@ -12225,6 +13619,14 @@ class Handler(BaseHTTPRequestHandler):
                        ).encode("utf-8")
                 with open(target, "rb") as fh:
                     raw = fh.read()
+                if _is_mobile_ua(self):
+                    # 手机端看报告：股票名链接直接换成东财个股页，
+                    # 点开唤起东财 App（2026-12-17 用户定）；电脑端
+                    # 不受影响，照旧 hammerspoon 跳经典版
+                    raw = re.sub(
+                        rb'href="hammerspoon://emjump\?code=(\d{6})"',
+                        lambda m: b'href="' + _em_quote_url(
+                            m.group(1).decode()).encode() + b'"', raw)
                 if panel or bare:
                     # 面板内点股票名不走 webview 的协议交接（会卡），改走
                     # 本地服务 /jump 用系统方式打开，和浏览器里点一致
@@ -12250,7 +13652,16 @@ class Handler(BaseHTTPRequestHandler):
                 if bare:
                     # 弹窗内嵌模式：不套导航与白卡，只给股票链接换上
                     # fetch 跳转（星球帖弹窗用，保留帖子原底色）
-                    data = (b'<script>function jumpStock(c){'
+                    data = (b'<script>function emQuoteUrl(c){'
+                            b'c=String(c);var p=c.indexOf("920")===0?'
+                            b'"bj":/^[69]/.test(c)?"sh":'
+                            b'/^[48]/.test(c)?"bj":"sz";'
+                            b'return "https://quote.eastmoney.com/"'
+                            b'+p+c+".html"}'
+                            b'function jumpStock(c){'
+                            b'if(/Android|iPhone|iPad|iPod/i.test('
+                            b'navigator.userAgent)){'
+                            b'location.href=emQuoteUrl(c);return}'
                             b'fetch("/jump?code=" + c)}</script>' + raw)
                 else:
                     if yzstat:
@@ -12497,8 +13908,65 @@ _TUNNEL_PROC = [None]
 _TUNNEL_LOG = os.path.join(APP_DIR, "tunnel.log")
 
 
+def _read_url_file(name):
+    try:
+        with open(os.path.join(APP_DIR, name), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _access_info_text(changed_url=""):
+    """v108：地址变更邮件正文——双隧道＋内网＋密码设置一封写全。"""
+    cf = _read_url_file("tunnel-url.txt")
+    na = _read_url_file("natapp-url.txt")
+    if not na:
+        try:
+            with open(os.path.join(APP_DIR, "natapp.log"),
+                      encoding="utf-8", errors="replace") as fh:
+                _m = re.findall(r"https?://[a-z0-9]+\.natappfree\.cc",
+                                fh.read())
+                na = _m[-1] if _m else ""
+        except OSError:
+            pass
+    if changed_url and "natapp" in changed_url:
+        na = changed_url
+    elif changed_url:
+        cf = changed_url
+    lan = ""
+    try:
+        import socket as _sock
+        _s = _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM)
+        _s.connect(("8.8.8.8", 80))
+        lan = _s.getsockname()[0]
+        _s.close()
+    except Exception:
+        pass
+    def pw(key):
+        v = (CFG or {}).get(key) or ""
+        return v if v else "未设置（免密）"
+    lines = [
+        "报告服务访问信息（地址有变化时发一封全的）：",
+        "",
+        f"外网地址1（Cloudflare）：{cf or '未起来'}",
+        f"外网地址2（natapp）：{na or '未起来'}",
+        f"内网地址（家里WiFi）：http://{lan}:8765" if lan else "内网地址：未取到",
+        "本机地址：http://127.0.0.1:8765",
+        "",
+        "密码设置：",
+        f"- 内网/本机：免密",
+        f"- 外网登录：{pw('web_password')}（用户名任意，只填密码）",
+        f"- natapp 访问：用户名 root / 密码 root（先过这道，再进报告服务）",
+        f"- 设置页（外网进设置时）：{pw('settings_password')}",
+        f"- 浏览器页（外网打开时）：{pw('browser_password')}",
+        "",
+        "手机/Windows 客户端填外网地址1或2，家里填内网地址。",
+    ]
+    return "\n".join(lines)
+
+
 def _tunnel_notify(url):
-    """隧道地址变化：Mac 通知＋邮件发到他自己 163。"""
+    """隧道地址变化：Mac 通知＋邮件发到他自己 163（双地址全量）。"""
     try:
         subprocess.run(["osascript", "-e",
                         f'display notification "{url}" '
@@ -12510,11 +13978,8 @@ def _tunnel_notify(url):
         msg = EmailMessage()
         msg["From"] = CFG.get("email", "")
         msg["To"] = CFG.get("email", "")
-        msg["Subject"] = "报告服务外网地址更新"
-        _extra = ("\nnatapp 访问：用户名 root / 密码 root"
-                  if "natapp" in url else "")
-        msg.set_content(f"新的外网地址：{url}{_extra}\n"
-                        "手机/Windows 客户端改成这个。")
+        msg["Subject"] = "报告服务外网地址更新（双地址＋密码）"
+        msg.set_content(_access_info_text(url))
         with smtplib.SMTP_SSL("smtp.163.com", 465, timeout=30) as srv:
             srv.login(CFG.get("email", ""), CFG.get("auth_code", ""))
             srv.send_message(msg)
@@ -12640,6 +14105,15 @@ def main():
         return 1
     CFG = cfg
     os.makedirs(reports_root(), exist_ok=True)
+    try:
+        _ust = _update_state()
+        if _ust.get("status") == "restarting" \
+                and int(_ust.get("version") or 0) == VERSION:
+            _ust["status"] = "done"
+            _save_update_state(_ust)
+            log(f"半自动更新完成，当前 v{VERSION}")
+    except Exception:
+        pass
     t = threading.Thread(target=fetcher_loop, daemon=True)
     t.start()
     t2 = threading.Thread(target=zsxq_loop, daemon=True)
@@ -12647,9 +14121,25 @@ def main():
     t3 = threading.Thread(target=art_loop, daemon=True)
     t3.start()
     threading.Thread(target=_muse_guard_loop, daemon=True).start()
+    threading.Thread(target=_m1_guard_loop, daemon=True).start()
     threading.Thread(target=_tunnel_loop, daemon=True).start()
     threading.Thread(target=_natapp_loop, daemon=True).start()
+    def _v108_once():
+        # v108 上线补发一封全量访问信息，之后只在地址变化时发
+        try:
+            marker = os.path.join(APP_DIR, "access-info-v108-sent.txt")
+            if os.path.exists(marker):
+                return
+            time.sleep(20)
+            _tunnel_notify(_read_url_file("tunnel-url.txt")
+                           or _read_url_file("natapp-url.txt"))
+            with open(marker, "w", encoding="utf-8") as fh:
+                fh.write("sent")
+        except Exception:
+            pass
+    threading.Thread(target=_v108_once, daemon=True).start()
     youzi_push_kick()
+    zsxq_push_kick()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # v98: 同时监听局域网
     log(f"服务已启动 http://127.0.0.1:{PORT}（每 {CFG.get('interval_sec', 300)} 秒拉一次）")
     try:
