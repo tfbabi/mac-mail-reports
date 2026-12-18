@@ -165,9 +165,6 @@ HTML 报告邮件，按日期存到本地，并提供一个只在本机访问的
 消息汇总列表：早间/午间/晚间汇总与盘前消息。
 ![消息汇总](docs/screenshots/mobile-messages-list.svg)
 
-收藏夹：划线重点自动汇总、收藏报告按分类浏览。
-![收藏夹](docs/screenshots/mobile-favorites.svg)
-
 星球投研：两个知识星球本地抓取存档（标题区已模糊）。
 ![星球投研](docs/screenshots/mobile-planet.svg)
 
@@ -224,7 +221,7 @@ HTML 报告邮件，按日期存到本地，并提供一个只在本机访问的
 | `settings_password` | 设置页外网密码（可选，只存本地） |
 | `natapp_token` | natapp 隧道 Token（可选，在设置页填，只存本地） |
 | `tunnel_enabled` | 是否自动拉起 Cloudflare 隧道，默认 true |
-| `youzi_push_to` | 文章推送目标邮箱（可选） |
+| `discipline_push_to` | 文章推送目标邮箱（可选） |
 
 仓库里有 `config.example.json` 可参考。运行期设置（各模块开关与频率）
 保存在同目录的 `settings.json`，在网页「⚙ 设置」里改。

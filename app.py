@@ -10,23 +10,23 @@
   未读带红点、页面每分钟自动刷新，点开即看（本地打开，表格排序、
   整行点击跳经典版等交互完整）。
 只用 Python 标准库；v98 起监听 0.0.0.0（本机 127.0.0.1 与局域网 IP 均可访问）。
-v100：抓文章时，作者为「早间三分钟」（柚子哥）的文章自动归入收藏
-分类「柚子」（grab_article 给 entry 预置 fav="柚子"），其余不变。
-v101：柚子分类文章自动邮件推送——抓取保存并归入「柚子」后，把落盘
+v100：抓文章时，作者为「晨间复盘专栏」（纪律线作者）的文章自动归入收藏
+分类「纪律」（grab_article 给 entry 预置 fav="纪律"），其余不变。
+v101：纪律分类文章自动邮件推送——抓取保存并归入「纪律」后，把落盘
 HTML 全文作附件、用本机 163 凭据（SMTP）推到 配置的推送邮箱；
 服务启动时与每次新抓取后补扫未推送/失败的（存量全量回填、按发表
-时间升序），状态存 reports 根目录 youzi_push_state.json；列表行与
-文章页显示推送状态小字。config 开关 youzi_push_enabled（默认开）。
+时间升序），状态存 reports 根目录 discipline_push_state.json；列表行与
+文章页显示推送状态小字。config 开关 discipline_push_enabled（默认开）。
 v104：走强名单自动写入 muse 分组本地文件（买点/黄线邮件末尾段，隔日首写先清空）。
 v105：星球帖子邮件桥推送（逻辑线用）——新抓星球帖纯文本入队，整批打包
-jsonl 附件经本机 163 SMTP 推到 配置的推送邮箱（复用柚子桥发送方式）；
+jsonl 附件经本机 163 SMTP 推到 配置的推送邮箱（复用文章推送桥发送方式）；
 上线首轮把今天已抓帖子补推一次，存量不补；交易时段星球拉取改每 10 分钟。
 config 开关 zsxq_push_enabled（默认开）；图片不同步，附件只记文件名和大小。
 v106：开盘啦页容器宽度 1280→1600px，与报告页一致（用户 2026-12-17 定）。
 v107：健康页加「星球投喂」行（逻辑线邮件桥累计/上次推送/待推送，用户 2026-12-17 点名）。
 v124：健康页加七行（用户 2026-12-19 点名）——m1/m2 刷新状态（上次刷新/
 缺数据只数/MA5 缓存覆盖）、磁盘剩余空间、东财云同步上次成功、服务运行
-时长、玉豆 Clash 导入上次结果、东财/Hammerspoon 进程、Tailscale 组网
+时长、订阅源 Clash 导入上次结果、东财/Hammerspoon 进程、Tailscale 组网
 状态；健康行支持黄灯。
 v108：外网地址变更邮件改全量信息——双隧道地址＋内网地址＋内外网密码设置（外网登录/设置页/浏览器页/natapp 访问）一封写全（用户 2026-12-17 点名）。
 v103：修 v102 /grab 路由 qs 未定义致抓取失败。
@@ -1081,7 +1081,7 @@ def _pick_comments(root, body, base_url):
     return []
 
 
-# ---- 柚子哥（早间三分钟）公众号文章纯净化 ------------------------------
+# ---- 纪律线作者（晨间复盘专栏）公众号文章纯净化 ------------------------------
 # 他每篇文章的开头模板、文末广告、推广图片都是重复的。抓取时：
 # ①带强广告标记的短块直接删（任意位置）；
 # ②跨文章比对：头部/尾部出现过的相同段落、重复出现的图片删掉
@@ -1613,7 +1613,7 @@ def _extract_article(html, base_url):
         _cut_before_body_marker(body)
     except Exception:
         pass
-    if "mp.weixin.qq.com" in base_url and "早间三分钟" in html:
+    if "mp.weixin.qq.com" in base_url and "晨间复盘专栏" in html:
         try:
             _clean_wechat_body(body)
         except Exception:
@@ -1726,46 +1726,46 @@ def grab_article(url_override=None):
              "time": time_s, "subject": title, "full": rel, "body": rel,
              "read": False, "author": author, "pubtime": pubtime,
              "url": url}
-    if author and "早间三分钟" in author:
-        entry["fav"] = "柚子"
+    if author and "晨间复盘专栏" in author:
+        entry["fav"] = "纪律"
     with LOCK:
         mlist = load_manifest()
         mlist.append(entry)
         save_manifest(mlist)
-    youzi_push_kick()
+    discipline_push_kick()
     return {"ok": True, "title": title}
 
 
-# ---- v101：柚子文章邮件推送 ------------------------------------
-# 归入「柚子」分类的文章（作者＝早间三分钟）在抓取保存后自动把落盘
+# ---- v101：纪律线文章邮件推送 ------------------------------------
+# 归入「纪律」分类的文章（作者＝晨间复盘专栏）在抓取保存后自动把落盘
 # HTML 全文作附件、用本机 163 凭据经 SMTP 推给 Muse 侧入库；服务
 # 启动时与每次新抓取后补扫未推送/失败的（含存量全量回填，按发表
-# 时间升序）。状态存 reports 根目录 youzi_push_state.json（键＝来源
+# 时间升序）。状态存 reports 根目录 discipline_push_state.json（键＝来源
 # URL）；同一篇一小时内最多试一次；全程异常只记日志、不影响主服务。
-YOUZI_PUSH_TO = ""  # 在 config.json 的 youzi_push_to 里填
+YOUZI_PUSH_TO = ""  # 在 config.json 的 discipline_push_to 里填
 _YZ_LOCK = threading.Lock()
 _YZ_STATE_CACHE = {"mtime": None, "data": {}}
 
 
-def youzi_push_state_path():
-    return os.path.join(reports_root(), "youzi_push_state.json")
+def discipline_push_state_path():
+    return os.path.join(reports_root(), "discipline_push_state.json")
 
 
-def _youzi_push_enabled():
-    return bool(CFG.get("youzi_push_enabled", True))
+def _discipline_push_enabled():
+    return bool(CFG.get("discipline_push_enabled", True))
 
 
-def _youzi_push_to():
-    return CFG.get("youzi_push_to") or YOUZI_PUSH_TO
+def _discipline_push_to():
+    return CFG.get("discipline_push_to") or YOUZI_PUSH_TO
 
 
-def _youzi_load_state():
-    return load_json(youzi_push_state_path(), {})
+def _discipline_load_state():
+    return load_json(discipline_push_state_path(), {})
 
 
-def _youzi_state_cached():
+def _discipline_state_cached():
     """UI 渲染用：按文件 mtime 缓存推送状态，避免逐行读盘。"""
-    p = youzi_push_state_path()
+    p = discipline_push_state_path()
     try:
         mt = os.stat(p).st_mtime_ns
     except OSError:
@@ -1776,7 +1776,7 @@ def _youzi_state_cached():
     return _YZ_STATE_CACHE["data"]
 
 
-def _youzi_entry_url(e):
+def _discipline_entry_url(e):
     """条目来源 URL：新抓条目读 url 字段；存量条目从落盘页 .src 行反解。"""
     u = (e.get("url") or "").strip()
     if u:
@@ -1796,19 +1796,19 @@ def _youzi_entry_url(e):
     return ""
 
 
-def _youzi_build_message(e, url):
+def _discipline_build_message(e, url):
     """组装一封推送邮件，返回 (EmailMessage, 附件一文件名)。"""
     title = e.get("subject") or "未命名文章"
     pubdate = (e.get("pubtime") or e.get("date") or "")[:10]
     with open(os.path.join(reports_root(), e["full"]), "rb") as fh:
         html_bytes = fh.read()
     digest = hashlib.md5(url.encode("utf-8")).hexdigest()[:8]
-    fname = f"youzi-{pubdate}-{digest}.html"
+    fname = f"discipline-{pubdate}-{digest}.html"
     msg = EmailMessage()
     msg["From"] = CFG.get("email", "")
-    msg["To"] = _youzi_push_to()
-    msg["Subject"] = f"【柚子推送】{pubdate} {title}"
-    msg.set_content("柚子文章自动推送，全文见附件。")
+    msg["To"] = _discipline_push_to()
+    msg["Subject"] = f"【纪律线推送】{pubdate} {title}"
+    msg.set_content("纪律线文章自动推送，全文见附件。")
     msg.add_attachment(html_bytes, maintype="text", subtype="html",
                        filename=fname)
     meta = (f"来源URL: {url}\n"
@@ -1820,12 +1820,12 @@ def _youzi_build_message(e, url):
     return msg, fname
 
 
-def _youzi_deliver(msg, fname):
+def _discipline_deliver(msg, fname):
     """发送一封：DRY 模式只把组装好的 .eml 落盘捕获，不连网；
     否则走 163 SMTP_SSL（凭据复用 config 的 email/auth_code）。"""
     if os.environ.get("YOUZI_PUSH_SMTP_DRY") == "1":
         d = os.environ.get("YOUZI_PUSH_DRY_DIR") or os.path.join(
-            reports_root(), "youzi_push_dry")
+            reports_root(), "discipline_push_dry")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, fname[:-5] + ".eml"), "wb") as fh:
             fh.write(msg.as_bytes())
@@ -1835,24 +1835,24 @@ def _youzi_deliver(msg, fname):
         srv.send_message(msg)
 
 
-def _youzi_push_scan():
-    """扫一遍柚子分类文章：未推送、且距上次尝试已满一小时的逐篇推
+def _discipline_push_scan():
+    """扫一遍纪律分类文章：未推送、且距上次尝试已满一小时的逐篇推
     （按发表时间升序，老的先发）；SMTP 成功才记 sent。全程吞异常。"""
     if not _YZ_LOCK.acquire(blocking=False):
         return
     try:
-        if not _youzi_push_enabled():
+        if not _discipline_push_enabled():
             return
         with LOCK:
             manifest = load_manifest()
         items = []
         for e in manifest:
-            if e.get("fav") == "柚子" and e.get("full"):
-                u = _youzi_entry_url(e)
+            if e.get("fav") == "纪律" and e.get("full"):
+                u = _discipline_entry_url(e)
                 if u:
                     items.append((e.get("pubtime") or "", e, u))
         items.sort(key=lambda x: x[0])
-        state = _youzi_load_state()
+        state = _discipline_load_state()
         now = time.time()
         for _pub, e, url in items:
             st = state.get(url) or {}
@@ -1861,39 +1861,39 @@ def _youzi_push_scan():
             if now - float(st.get("try_ts") or 0) < 3600:
                 continue
             try:
-                msg, fname = _youzi_build_message(e, url)
-                _youzi_deliver(msg, fname)
+                msg, fname = _discipline_build_message(e, url)
+                _discipline_deliver(msg, fname)
                 state[url] = {
                     "status": "sent",
                     "at": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
                     "try_ts": now}
-                log(f"柚子推送已发送：{e.get('subject', '')}")
+                log(f"纪律线推送已发送：{e.get('subject', '')}")
             except Exception as ex:
                 state[url] = {
                     "status": "failed",
                     "at": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
                     "try_ts": now}
-                log(f"柚子推送失败：{e.get('subject', '')}：{ex}")
-            save_json(youzi_push_state_path(), state)
+                log(f"纪律线推送失败：{e.get('subject', '')}：{ex}")
+            save_json(discipline_push_state_path(), state)
     except Exception as ex:
-        log(f"柚子推送扫描异常：{ex}")
+        log(f"纪律线推送扫描异常：{ex}")
     finally:
         _YZ_LOCK.release()
 
 
-def youzi_push_kick():
+def discipline_push_kick():
     """后台线程触发一次推送扫描（服务启动时＋每次新抓取后调用）。"""
     try:
-        threading.Thread(target=_youzi_push_scan, daemon=True).start()
+        threading.Thread(target=_discipline_push_scan, daemon=True).start()
     except Exception:
         pass
 
 
-def _youzi_status_text(e):
+def _discipline_status_text(e):
     """UI 小字状态：已推送 MM-DD HH:MM／待推送／推送失败。"""
-    if e.get("fav") != "柚子":
+    if e.get("fav") != "纪律":
         return ""
-    st = _youzi_state_cached().get(_youzi_entry_url(e)) or {}
+    st = _discipline_state_cached().get(_discipline_entry_url(e)) or {}
     if st.get("status") == "sent":
         return "已推送 " + (st.get("at") or "")[5:16]
     if st.get("status") == "failed":
@@ -2143,16 +2143,16 @@ _CATS = [
     ("筛选器", ("筛选",)),
     ("回测记账", ("回测", "记账", "堆量池")),
     ("消息汇总", ("消息汇总", "全球与盘前")),
-    ("柚子文章", ("三分钟",)),
+    ("纪律线文章", ("三分钟",)),
     ("逻辑线", ("逻辑线",)),
 ]
 
 
 def _cat_of(subject, fav=None):
     """v104 侧边栏分类（2026-12-15 用户定）：按主题关键词归类；
-    柚子文章另认 fav=柚子（早盘篇主题未必带「三分钟」）。"""
-    if fav == "柚子":
-        return "柚子文章"
+    纪律线文章另认 fav=纪律（早盘篇主题未必带「三分钟」）。"""
+    if fav == "纪律":
+        return "纪律线文章"
     if "逻辑线" in subject and "汇总" in subject:
         return "消息汇总"
     for cat, keys in _CATS:
@@ -2217,10 +2217,10 @@ def _row_html(e, alt=False):
            f'<span class="time">{e["time"]}</span>'
            f'<span class="subj">{_esc(e["subject"])}</span>'
            f'<span class="acts">{"".join(acts)}</span></div>')
-    if e.get("fav") == "柚子":
+    if e.get("fav") == "纪律":
         row += ('<div class="rowsub" style="margin:-2px 12px 6px 76px;font-size:12px;'
-                'color:#7a8794">📮 柚子推送：'
-                f'{_esc(_youzi_status_text(e))}</div>')
+                'color:#7a8794">📮 纪律线推送：'
+                f'{_esc(_discipline_status_text(e))}</div>')
     return row
 
 
@@ -3061,34 +3061,34 @@ def _health_extra_rows():
             f" {up % 86400 // 3600} 小时 {up % 3600 // 60} 分")
     except Exception as exc:
         add("服务运行", False, str(exc)[:80])
-    # 玉豆 Clash 导入上次结果（v124；读导入脚本日志）
+    # 订阅源 Clash 导入上次结果（v124；读导入脚本日志）
     try:
         _logp = os.path.expanduser(
             "~/Library/Logs/subs-clash-import.log")
         _hit = ""
         with open(_logp, encoding="utf-8", errors="replace") as fh:
             for _line in fh:
-                if "已导入 玉豆-" in _line:
+                if "已导入 订阅源-" in _line:
                     _hit = _line.strip()
         if _hit:
             _m = re.match(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})"
-                          r".*已导入 (玉豆-\d{4}-\d{2}-\d{2})"
+                          r".*已导入 (订阅源-\d{4}-\d{2}-\d{2})"
                           r".*节点约 (\d+) 个", _hit)
             if _m:
                 _age_d = (datetime.now(LOCAL_TZ).date()
                           - datetime.strptime(_m.group(1), "%Y-%m-%d")
                           .date()).days
-                add("玉豆 Clash 导入", _age_d <= 2,
+                add("订阅源 Clash 导入", _age_d <= 2,
                     f"{_m.group(1)} {_m.group(2)} 已导入"
                     f" {_m.group(3)}，节点约 {_m.group(4)} 个",
                     level="warn" if _age_d > 2 else None)
             else:
-                add("玉豆 Clash 导入", True, _hit[:80])
+                add("订阅源 Clash 导入", True, _hit[:80])
         else:
-            add("玉豆 Clash 导入", False, "日志无导入记录",
+            add("订阅源 Clash 导入", False, "日志无导入记录",
                 level="warn")
     except Exception as exc:
-        add("玉豆 Clash 导入", False, f"取不到（{str(exc)[:60]}）",
+        add("订阅源 Clash 导入", False, f"取不到（{str(exc)[:60]}）",
             level="warn")
     # 东财经典版 + Hammerspoon 是否在运行（v124；点股票名
     # 跳东财靠这两个，未运行标黄）
@@ -3551,7 +3551,7 @@ def render_fav_chooser(rel, suffix):
         f'<form action="/fav/set" method="get" '
         f'style="display:flex;gap:8px;align-items:center;margin:0">'
         f'<input type="hidden" name="f" value="{_esc(rel)}">{hid}'
-        f'<input name="cat" placeholder="新分类名，如：柚子哥" '
+        f'<input name="cat" placeholder="新分类名，如：纪律线作者" '
         f'style="font-size:15px;padding:9px 14px;'
         f'border:1.5px solid #c8d2dd;border-radius:20px;outline:none">'
         f'<button type="submit" style="font-size:15px;padding:9px 18px;'
@@ -3570,8 +3570,8 @@ def render_fav_chooser(rel, suffix):
 
 
 # ---------------- 知识星球本地抓取（Mac 端） ----------------
-ZSXQ_GROUPS = [("28882585811151", "A股题材库"),
-               ("51115511424414", "杍曰题材库")]
+ZSXQ_GROUPS = [("YOUR_PLANET_GROUP_ID_A", "投研星球A"),
+               ("YOUR_PLANET_GROUP_ID_B", "投研星球B")]
 _ZSXQ_STATE_PATH = os.path.join(APP_DIR, "zsxq_state.json")
 _ZSXQ_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
             "AppleWebKit/605.1.15 (KHTML, like Gecko) "
@@ -4003,7 +4003,7 @@ def _zsxq_store_topic(gid, gname, token, t, enqueue=True):
 
 # ---- v105：星球帖子邮件桥推送（逻辑线用） -------------------------
 # 新抓帖子纯文本先入队（reports 根 zsxq_push_queue.jsonl），推送扫描
-# 整批打包一个 jsonl 附件、用本机 163 SMTP 推给 Muse（复用柚子桥
+# 整批打包一个 jsonl 附件、用本机 163 SMTP 推给 Muse（复用文章推送桥
 # 发送方式与收件地址）；SMTP 成功才清队列，失败保留、同一批最多每
 # 10 分钟重试一次。状态存 reports 根 zsxq_push_state.json。上线首轮
 # 把今天已抓到的帖子补推一次（backfill_date 防重复），更早存量不补。
@@ -4230,7 +4230,7 @@ def _zsxq_push_build_message(items, now):
 
 def _zsxq_push_deliver(msg, fname):
     """发送一封：DRY 模式只把 .eml 落盘捕获、不连网；否则走 163
-    SMTP_SSL（凭据复用 config 的 email/auth_code，同柚子桥）。"""
+    SMTP_SSL（凭据复用 config 的 email/auth_code，同文章推送桥）。"""
     if os.environ.get("ZSXQ_PUSH_SMTP_DRY") == "1":
         d = os.environ.get("ZSXQ_PUSH_DRY_DIR") or os.path.join(
             reports_root(), "zsxq_push_dry")
@@ -4625,7 +4625,7 @@ def render_zsxq(gid=None):
     entries.sort(key=lambda e: (e["date"], e["time"]), reverse=True)
     token_ok = bool((s.get("zsxq_token") or "").strip())
     chips = {ZSXQ_GROUPS[0][0]: ("题材库", "#dbeafe", "#1e40af"),
-             ZSXQ_GROUPS[1][0]: ("杍曰", "#ede9fe", "#5b21b6")}
+             ZSXQ_GROUPS[1][0]: ("星球B", "#ede9fe", "#5b21b6")}
     parts = ["<style>"
              ".ztabs{display:flex;gap:8px;padding:12px 22px 2px;"
              "flex-wrap:wrap}"
@@ -8964,8 +8964,8 @@ _MUSE_SKIP_SECTIONS = ("观察", "卡红线", "状态更新", "长上影",
                        "大面", "下一观察点", "证伪方向",
                        "方向强度总表", "盘面广度", "复盘")
 _MUSE_TAKE_SECTIONS = ("正式", "走强名单", "买点型选股", "黄线回收选股",
-                       "超预期平开", "探底回升", "深水低开", "柚子", "专家", "趋势",
-                       "ruobing", "核心", "名单")
+                       "超预期平开", "探底回升", "深水低开", "纪律", "专家", "趋势",
+                       "core", "核心", "名单")
 
 
 def _extract_chengjie_codes(html):
@@ -10221,7 +10221,7 @@ def render_index():
     （2026-11-09 性能版；键含当天日期，防跨日不刷新）。"""
     ck = (datetime.now().strftime("%Y-%m-%d-%H") + str(datetime.now().minute // 30) + "|"
           + _mtime_key(manifest_path(), SETTINGS_PATH,
-                       youzi_push_state_path()))
+                       discipline_push_state_path()))
     hit = _PAGE_CACHE.get("index")
     if hit and hit[0] == ck:
         return hit[1]
@@ -13511,8 +13511,8 @@ class Handler(BaseHTTPRequestHandler):
                     for e in load_manifest():
                         if rel in (e.get("full"), e.get("body")):
                             subj = _esc(e["subject"])
-                            if e.get("fav") == "柚子":
-                                yzstat = _youzi_status_text(e)
+                            if e.get("fav") == "纪律":
+                                yzstat = _discipline_status_text(e)
                             if rel == e.get("body") and e.get("full") \
                                     and e.get("src") != "zsxq":
                                 fullrel = e["full"]
@@ -13667,7 +13667,7 @@ class Handler(BaseHTTPRequestHandler):
                     if yzstat:
                         nav += ('<div style="background:#fdf6e3;'
                                 'color:#7a6a2f;font-size:13px;'
-                                'padding:6px 20px">📮 柚子推送：'
+                                'padding:6px 20px">📮 纪律线推送：'
                                 f'{_esc(yzstat)}</div>').encode("utf-8")
                     data = nav + raw
                 # 补齐整行点击＋悬停（旧文件/正文版没带这段脚本时靠它；
@@ -14138,7 +14138,7 @@ def main():
         except Exception:
             pass
     threading.Thread(target=_v108_once, daemon=True).start()
-    youzi_push_kick()
+    discipline_push_kick()
     zsxq_push_kick()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # v98: 同时监听局域网
     log(f"服务已启动 http://127.0.0.1:{PORT}（每 {CFG.get('interval_sec', 300)} 秒拉一次）")
