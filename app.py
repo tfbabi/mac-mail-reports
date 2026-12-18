@@ -1742,7 +1742,7 @@ def grab_article(url_override=None):
 # 启动时与每次新抓取后补扫未推送/失败的（含存量全量回填，按发表
 # 时间升序）。状态存 reports 根目录 discipline_push_state.json（键＝来源
 # URL）；同一篇一小时内最多试一次；全程异常只记日志、不影响主服务。
-YOUZI_PUSH_TO = ""  # 在 config.json 的 discipline_push_to 里填
+DISCIPLINE_PUSH_TO = ""  # 在 config.json 的 discipline_push_to 里填
 _YZ_LOCK = threading.Lock()
 _YZ_STATE_CACHE = {"mtime": None, "data": {}}
 
@@ -1756,7 +1756,7 @@ def _discipline_push_enabled():
 
 
 def _discipline_push_to():
-    return CFG.get("discipline_push_to") or YOUZI_PUSH_TO
+    return CFG.get("discipline_push_to") or DISCIPLINE_PUSH_TO
 
 
 def _discipline_load_state():
@@ -1823,8 +1823,8 @@ def _discipline_build_message(e, url):
 def _discipline_deliver(msg, fname):
     """发送一封：DRY 模式只把组装好的 .eml 落盘捕获，不连网；
     否则走 163 SMTP_SSL（凭据复用 config 的 email/auth_code）。"""
-    if os.environ.get("YOUZI_PUSH_SMTP_DRY") == "1":
-        d = os.environ.get("YOUZI_PUSH_DRY_DIR") or os.path.join(
+    if os.environ.get("DISCIPLINE_PUSH_SMTP_DRY") == "1":
+        d = os.environ.get("DISCIPLINE_PUSH_DRY_DIR") or os.path.join(
             reports_root(), "discipline_push_dry")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, fname[:-5] + ".eml"), "wb") as fh:
@@ -4027,7 +4027,7 @@ def _zsxq_push_enabled():
 
 
 def _zsxq_push_to():
-    return CFG.get("zsxq_push_to") or YOUZI_PUSH_TO
+    return CFG.get("zsxq_push_to") or DISCIPLINE_PUSH_TO
 
 
 def _zsxq_interval_sec(now, settings_min):
